@@ -1,0 +1,7 @@
+{
+  "versionCode": 560,
+  "versionName": "6.0.0-dev6",
+  "downloadUrl": "https://github.com/chyWhal21/xiaozhangben/releases/download/v6.0.0-dev6/xiaozhangben-v6.0.0-dev6.apk",
+  "sha256": "ED6B777E267D9664F370B074B674DA29E0147A0BDA5A2149853F233F2944AA60",
+  "notes": "首个开源版本：应用内检查更新、下载、SHA-256 与 APK 签名证书三重校验、系统安装；包含 AI 截图 OCR 与 AI 表格列映射。真机安装验收尚未执行。"
+}

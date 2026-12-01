@@ -1,6 +1,8 @@
 # 小账本（Xiaozhangben）
 
 GitHub：<https://github.com/chyWhal21/xiaozhangben>
+Releases：<https://github.com/chyWhal21/xiaozhangben/releases>
+当前更新源：<https://raw.githubusercontent.com/chyWhal21/xiaozhangben/main/update.json>
 
 一个本地优先的 Android 记账应用，支持多账本、账户/分类管理、预算、统计、CSV/XLSX 账单导入、AI 截图 OCR、AI 表格列映射和带三重校验的应用内更新。
 
