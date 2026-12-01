@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  分段选择器「选中项」：绿底 + 白字。
+  底色用 primary_on，已统一指向 primary(#2DBF6F)，与首页大卡片同一个绿。
+  白字在该绿上对比度 2.39:1（低于 AA），这是为色值统一而做的取舍。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="@color/primary_button" />
+    <corners android:radius="18dp" />
+</shape>

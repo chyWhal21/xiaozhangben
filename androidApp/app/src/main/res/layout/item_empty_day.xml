@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 当天没有账单时的空状态（日视图 / 月历共用） -->
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/tvEmptyDay"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:gravity="center"
+    android:paddingVertical="18dp"
+    android:text="这一天没有账单"
+    android:textColor="@color/muted"
+    android:textSize="13sp" />

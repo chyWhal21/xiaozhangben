@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  账单页列表页脚：三种状态共用一个 View，靠 visibility 切换。
+    loadingRoot  : 正在加载下一批（含首屏加载）
+    endText      : 没有更多了
+    errorRoot    : 加载失败 + 重试按钮
+  底部 88dp 占位避免被中间「＋」按钮遮挡（与原布局一致）。
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <!-- 加载中 -->
+        <LinearLayout
+            android:id="@+id/loadingRoot"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <ProgressBar
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:indeterminateTint="@color/primary" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="加载中…"
+                android:textColor="@color/muted"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <!-- 没有更多了 -->
+        <TextView
+            android:id="@+id/endText"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:gravity="center"
+            android:text="没有更多了"
+            android:textColor="@color/muted_light"
+            android:textSize="13sp"
+            android:visibility="gone" />
+
+        <!-- 加载失败 -->
+        <LinearLayout
+            android:id="@+id/errorRoot"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingVertical="10dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/errorText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="加载失败"
+                android:textColor="@color/expense_dark"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/btnRetry"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:background="@drawable/bg_chip"
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="6dp"
+                android:text="重试"
+                android:textColor="@color/primary_dark"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <!-- 底部占位：避免被中间 ＋ 按钮遮挡 -->
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="88dp" />
+    </LinearLayout>
+</FrameLayout>

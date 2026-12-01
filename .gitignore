@@ -1,0 +1,35 @@
+# Android / Gradle build outputs
+**/build/
+.gradle/
+.android/
+.kotlin/
+local.properties
+*.iml
+.idea/
+.cxx/
+.externalNativeBuild/
+captures/
+
+# Signing secrets: never commit
+keystore/
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+androidApp/keystore.properties
+
+# Verification outputs
+verification/jvm/out-*/
+verification/artifact-temp/
+*.class
+
+# Release history: publish only the current dev6 APK
+releases/*.apk
+!releases/xiaozhangben-v6.0.0-dev6.apk
+
+# OS / editor / temporary files
+.DS_Store
+Thumbs.db
+*.log
+*.tmp

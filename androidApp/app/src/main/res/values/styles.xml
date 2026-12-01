@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="ToolbarTitle" parent="TextAppearance.Material3.TitleLarge">
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <!-- 浅色顶栏：深标题 + 深色菜单文字（参考图为白底头部） -->
+    <style name="ToolbarLight" parent="ThemeOverlay.Material3.Light">
+        <item name="android:textColorPrimary">@color/ink</item>
+        <item name="android:textColorSecondary">@color/muted</item>
+        <item name="actionMenuTextColor">@color/primary_dark</item>
+        <item name="colorControlNormal">@color/ink</item>
+    </style>
+</resources>

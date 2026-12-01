@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  「管理快捷填入」弹窗内容。
+
+  改造前：这个弹窗完全由 Kotlin 代码临时拼 View，
+  删除键用 bg_chip + 橙色 12sp、添加键用 bg_btn_green_light + 深绿字、
+  两个输入框没有任何样式，尺寸和圆角都跟全局设计系统无关，
+  所以看起来「和别的地方不一样」。
+
+  改造后：统一走设计 token ——
+    卡片    bg_card (radius 16dp / 白底)
+    输入框  bg_card + 12dp 内边距 + 14sp
+    删除键  bg_btn_danger (Danger 类型) 44dp 高
+    添加键  bg_btn_primary (Primary 类型) 44dp 高，白字
+  与「记账页」「账户页」的按钮完全同款。
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingStart="20dp"
+    android:paddingTop="4dp"
+    android:paddingEnd="20dp"
+    android:paddingBottom="8dp">
+
+    <!-- 现有快捷项列表（可滚） -->
+    <ScrollView
+        android:id="@+id/tplManageScroll"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:maxHeight="300dp"
+        android:scrollbarStyle="outsideOverlay">
+
+        <LinearLayout
+            android:id="@+id/tplManageList"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+    </ScrollView>
+
+    <!-- 新增一行：名称 / 金额 / 添加 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <EditText
+            android:id="@+id/tplNameInput"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_card"
+            android:hint="名称，如：早餐"
+            android:importantForAutofill="no"
+            android:inputType="text"
+            android:maxLines="1"
+            android:paddingHorizontal="12dp"
+            android:textSize="14sp" />
+
+        <EditText
+            android:id="@+id/tplAmountInput"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_card"
+            android:hint="金额（元）"
+            android:importantForAutofill="no"
+            android:inputType="numberDecimal"
+            android:maxLines="1"
+            android:paddingHorizontal="12dp"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/tplAddBtn"
+            android:layout_width="wrap_content"
+            android:layout_height="44dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_btn_primary"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:paddingHorizontal="18dp"
+            android:stateListAnimator="@null"
+            android:text="添加"
+            android:textColor="@color/white"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+</LinearLayout>

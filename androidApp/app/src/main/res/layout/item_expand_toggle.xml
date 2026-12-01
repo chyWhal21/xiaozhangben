@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  展开 / 收起 切换条（日视图当日账单、月历当日流水共用）
+  只控制「显示几条」，不修改、不过滤真实账单数据。
+
+  样式：深绿底 + 白字。
+  原来用 bg_chip_outline（白底 + primary_dark 深绿字），在截图里「收起」两个字发灰看不清；
+  改成实心绿（primary_on，已统一指向 primary）后与全站绿色一致。
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical">
+
+    <Button
+        android:id="@+id/btnExpandToggle"
+        android:layout_width="match_parent"
+        android:layout_height="42dp"
+        android:layout_marginTop="2dp"
+        android:background="@drawable/bg_seg_active_green"
+        android:text="展开全部"
+        android:textColor="@color/white"
+        android:textSize="13sp"
+        android:textStyle="bold" />
+</LinearLayout>

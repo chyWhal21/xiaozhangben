@@ -1,0 +1,992 @@
+package com.xiaozhangben.ledger.ui
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.text.InputType
+import android.view.View
+import android.widget.EditText
+import android.widget.Toast
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.fragment.app.Fragment
+import com.xiaozhangben.ledger.R
+import com.xiaozhangben.ledger.data.Ledger
+import com.xiaozhangben.ledger.databinding.ActivityMainBinding
+import com.xiaozhangben.ledger.util.AiConfig
+import com.xiaozhangben.ledger.util.AiConfigStore
+import com.xiaozhangben.ledger.util.AiImage
+import com.xiaozhangben.ledger.util.AiOcrParser
+import com.xiaozhangben.ledger.util.AiService
+import com.xiaozhangben.ledger.util.AiTableFallback
+import com.xiaozhangben.ledger.util.AiTablePayload
+import com.xiaozhangben.ledger.util.Backup
+import com.xiaozhangben.ledger.util.BillImporter
+import com.xiaozhangben.ledger.util.ImportAccountRef
+import com.xiaozhangben.ledger.util.ImportCategoryRef
+import com.xiaozhangben.ledger.util.ImportContext
+import com.xiaozhangben.ledger.util.ImportFormatException
+import com.xiaozhangben.ledger.util.SecretResult
+import com.xiaozhangben.ledger.util.SecureStore
+import com.xiaozhangben.ledger.util.TableParser
+import com.xiaozhangben.ledger.util.UpdateInstaller
+import com.xiaozhangben.ledger.util.backupFileName
+import com.xiaozhangben.ledger.util.fmtDateTime
+import com.xiaozhangben.ledger.util.nowIso
+import com.xiaozhangben.ledger.databinding.DialogAiTableConfirmBinding
+import java.io.ByteArrayOutputStream
+import java.io.File
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+
+class MainActivity : AppCompatActivity() {
+
+    companion object {
+        const val REQ_EXPORT = 1001
+        const val REQ_IMPORT = 1002
+        const val REQ_IMPORT_BILLS = 1003
+        const val REQ_AI_OCR_GALLERY = 1006
+        const val REQ_AI_OCR_CAMERA = 1007
+    }
+
+    private data class AiAccess(val config: AiConfig, val key: String)
+
+    private lateinit var binding: ActivityMainBinding
+    private lateinit var homeFragment: HomeFragment
+    private lateinit var billsFragment: BillsFragment
+    private lateinit var addFragment: AddFragment
+    private lateinit var statsFragment: StatsFragment
+    private lateinit var settingsFragment: SettingsFragment
+    private lateinit var accountsFragment: AccountsFragment
+    private lateinit var bookManageFragment: BookManageFragment
+    private lateinit var backupFragment: BackupFragment
+    private lateinit var budgetFragment: BudgetFragment
+    private lateinit var helpFragment: InfoPageFragment
+    private lateinit var aboutFragment: InfoPageFragment
+    private lateinit var importFragment: ImportPreviewFragment
+    private lateinit var aiSettingsFragment: AiSettingsFragment
+    private lateinit var updateFragment: UpdateFragment
+
+    private var inSubPage = false
+    private var subPageTitle = ""
+    private var subPageTag = ""
+    private var pendingBillImportHint = "generic"
+    private val subPageBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            requestCloseSubPage()
+        }
+    }
+
+    private var pendingExportText: String? = null
+    private var pendingExportEncrypted = false
+    private var pendingCameraUri: Uri? = null
+    private var pendingCameraFile: File? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Ledger.init(applicationContext)
+        UpdateInstaller.cleanStartupCache(applicationContext)
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+        binding.toolbar.setNavigationOnClickListener { requestCloseSubPage() }
+        binding.toolbar.setOnClickListener {
+            if (!inSubPage) showBookSwitcher()
+        }
+        onBackPressedDispatcher.addCallback(this, subPageBackCallback)
+
+        if (savedInstanceState == null) {
+            homeFragment = HomeFragment()
+            billsFragment = BillsFragment()
+            addFragment = AddFragment()
+            statsFragment = StatsFragment()
+            settingsFragment = SettingsFragment()
+            accountsFragment = AccountsFragment()
+            bookManageFragment = BookManageFragment()
+            backupFragment = BackupFragment()
+            budgetFragment = BudgetFragment()
+            helpFragment = InfoPageFragment.help()
+            aboutFragment = InfoPageFragment.about()
+            importFragment = ImportPreviewFragment()
+            aiSettingsFragment = AiSettingsFragment()
+            updateFragment = UpdateFragment()
+            supportFragmentManager.beginTransaction()
+                .add(R.id.fragmentContainer, homeFragment, "home")
+                .add(R.id.fragmentContainer, billsFragment, "bills")
+                .add(R.id.fragmentContainer, addFragment, "add")
+                .add(R.id.fragmentContainer, statsFragment, "stats")
+                .add(R.id.fragmentContainer, settingsFragment, "settings")
+                .add(R.id.fragmentContainer, accountsFragment, "accounts")
+                .add(R.id.fragmentContainer, bookManageFragment, "booksPage")
+                .add(R.id.fragmentContainer, backupFragment, "backupPage")
+                .add(R.id.fragmentContainer, budgetFragment, "budgetPage")
+                .add(R.id.fragmentContainer, helpFragment, "helpPage")
+                .add(R.id.fragmentContainer, aboutFragment, "aboutPage")
+                .add(R.id.fragmentContainer, importFragment, "importPage")
+                .add(R.id.fragmentContainer, aiSettingsFragment, "aiPage")
+                .add(R.id.fragmentContainer, updateFragment, "updatePage")
+                .hide(billsFragment)
+                .hide(addFragment)
+                .hide(statsFragment)
+                .hide(settingsFragment)
+                .hide(accountsFragment)
+                .hide(bookManageFragment)
+                .hide(backupFragment)
+                .hide(budgetFragment)
+                .hide(helpFragment)
+                .hide(aboutFragment)
+                .hide(importFragment)
+                .hide(aiSettingsFragment)
+                .hide(updateFragment)
+                .commit()
+        } else {
+            homeFragment = supportFragmentManager.findFragmentByTag("home") as HomeFragment
+            billsFragment = supportFragmentManager.findFragmentByTag("bills") as BillsFragment
+            addFragment = supportFragmentManager.findFragmentByTag("add") as AddFragment
+            statsFragment = supportFragmentManager.findFragmentByTag("stats") as StatsFragment
+            settingsFragment = supportFragmentManager.findFragmentByTag("settings") as SettingsFragment
+            accountsFragment = supportFragmentManager.findFragmentByTag("accounts") as AccountsFragment
+            bookManageFragment = supportFragmentManager.findFragmentByTag("booksPage") as BookManageFragment
+            backupFragment = supportFragmentManager.findFragmentByTag("backupPage") as BackupFragment
+            budgetFragment = supportFragmentManager.findFragmentByTag("budgetPage") as BudgetFragment
+            helpFragment = supportFragmentManager.findFragmentByTag("helpPage") as InfoPageFragment
+            aboutFragment = supportFragmentManager.findFragmentByTag("aboutPage") as InfoPageFragment
+            importFragment = supportFragmentManager.findFragmentByTag("importPage") as ImportPreviewFragment
+            aiSettingsFragment = supportFragmentManager.findFragmentByTag("aiPage") as AiSettingsFragment
+            updateFragment = supportFragmentManager.findFragmentByTag("updatePage") as UpdateFragment
+        }
+
+        binding.tabHome.setOnClickListener { selectTab(Tab.HOME) }
+        binding.tabBills.setOnClickListener { selectTab(Tab.BILLS) }
+        binding.tabStats.setOnClickListener { selectTab(Tab.STATS) }
+        binding.fabAdd.setOnClickListener {
+            if (Ledger.currentBookId.isEmpty()) {
+                toast("请先切换到具体账本再记账")
+                return@setOnClickListener
+            }
+            selectTab(Tab.ADD)
+            addFragment.startNew()
+        }
+        binding.tabSettings.setOnClickListener { selectTab(Tab.SETTINGS) }
+
+        val restoredTab = savedInstanceState?.getString("tab")?.let {
+            runCatching { Tab.valueOf(it) }.getOrNull()
+        } ?: Tab.HOME
+        inSubPage = savedInstanceState?.getBoolean("inSubPage") ?: false
+        subPageTitle = savedInstanceState?.getString("subPageTitle") ?: ""
+        subPageTag = savedInstanceState?.getString("subPageTag") ?: ""
+        val restoredSubPage = subPageTarget(subPageTag)
+        if (inSubPage && restoredSubPage != null) {
+            openSubPage(restoredSubPage, subPageTitle.ifEmpty { defaultSubPageTitle(subPageTag) }, subPageTag)
+        } else {
+            selectTab(restoredTab)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("tab", currentTab.name)
+        outState.putBoolean("inSubPage", inSubPage)
+        outState.putString("subPageTitle", subPageTitle)
+        outState.putString("subPageTag", subPageTag)
+        super.onSaveInstanceState(outState)
+    }
+
+    private enum class Tab { HOME, BILLS, STATS, ADD, SETTINGS }
+    private var currentTab: Tab = Tab.HOME
+
+    private fun selectTab(tab: Tab) {
+        if (inSubPage && subPageTag == "updatePage" && updateFragment.isTransferRunning()) {
+            toast("更新正在检查或下载，请稍候")
+            return
+        }
+        if (inSubPage && subPageTag == "importPage" && importFragment.isImportRunning()) {
+            toast("导入正在写入数据库，请稍候")
+            return
+        }
+        if (inSubPage && subPageTag == "importPage") clearBillImportSession()
+        inSubPage = false
+        subPageBackCallback.isEnabled = false
+        binding.toolbar.navigationIcon = null
+        binding.toolbar.navigationContentDescription = null
+        currentTab = tab
+        applyMainToolbar()
+        val target = when (tab) {
+            Tab.HOME -> homeFragment
+            Tab.BILLS -> billsFragment
+            Tab.STATS -> statsFragment
+            Tab.ADD -> addFragment
+            Tab.SETTINGS -> settingsFragment
+        }
+        showTab(target)
+        updateBottomNav(tab)
+        binding.fabAdd.visibility = if (tab == Tab.ADD) View.GONE else View.VISIBLE
+    }
+
+    fun openSubPage(target: Fragment, title: String, tag: String) {
+        inSubPage = true
+        subPageTitle = title
+        subPageTag = tag
+        currentTab = Tab.SETTINGS
+        showTab(target)
+        updateBottomNav(Tab.SETTINGS)
+        binding.fabAdd.visibility = View.GONE
+        binding.toolbar.title = title
+        binding.toolbar.contentDescription = null
+        binding.toolbar.isClickable = false
+        binding.toolbar.isFocusable = false
+        binding.toolbar.navigationIcon = ContextCompat.getDrawable(this, R.drawable.ic_arrow_back)
+        binding.toolbar.navigationContentDescription = "返回"
+        subPageBackCallback.isEnabled = true
+    }
+
+    /** 所有主页面共享顶栏账本切换；设置子页面仍显示各自标题与返回。 */
+    private fun applyMainToolbar() {
+        val name = currentBookName()
+        binding.toolbar.title = "$name ▾"
+        binding.toolbar.contentDescription = "当前账本：$name，点击切换"
+        binding.toolbar.isClickable = true
+        binding.toolbar.isFocusable = true
+    }
+
+    private fun currentBookName(): String = if (Ledger.currentBookId.isEmpty()) {
+        "全局（全部账本）"
+    } else {
+        Ledger.bookById(Ledger.currentBookId)?.name
+            ?: Ledger.defaultBook()?.name
+            ?: "日常账本"
+    }
+
+    private fun showBookSwitcher() {
+        val books = Ledger.books
+        val labels = mutableListOf<String>()
+        labels += "全局（全部账本）" + if (Ledger.currentBookId.isEmpty()) "　✓" else ""
+        books.forEach { book ->
+            labels += book.name + if (book.id == Ledger.currentBookId) "　✓" else ""
+        }
+        labels += "管理账本…"
+        AlertDialog.Builder(this)
+            .setTitle("切换账本")
+            .setItems(labels.toTypedArray()) { _, which ->
+                when (which) {
+                    0 -> {
+                        Ledger.currentBookId = ""
+                        refreshAll()
+                    }
+                    labels.lastIndex -> openBooks()
+                    else -> {
+                        Ledger.currentBookId = books[which - 1].id
+                        refreshAll()
+                    }
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun subPageTarget(tag: String): Fragment? = when (tag) {
+        "accounts" -> accountsFragment
+        "books" -> bookManageFragment
+        "backup" -> backupFragment
+        "budget" -> budgetFragment
+        "help" -> helpFragment
+        "about" -> aboutFragment
+        "importPage" -> importFragment
+        "aiPage" -> aiSettingsFragment
+        "updatePage" -> updateFragment
+        else -> null
+    }
+
+    private fun defaultSubPageTitle(tag: String): String = when (tag) {
+        "books" -> "账本管理"
+        "backup" -> "数据备份"
+        "budget" -> "预算设置"
+        "help" -> "帮助"
+        "about" -> "关于"
+        "importPage" -> "导入账单"
+        "aiPage" -> "AI 接口设置"
+        "updatePage" -> "检查更新"
+        else -> "账户管理"
+    }
+
+    fun openAccounts() = openSubPage(accountsFragment, "账户管理", "accounts")
+    fun openBooks() = openSubPage(bookManageFragment, "账本管理", "books")
+    fun openBackup() = openSubPage(backupFragment, "数据备份", "backup")
+    fun openBudget() = openSubPage(budgetFragment, "预算设置", "budget")
+    fun openHelpPage() = openSubPage(helpFragment, "帮助", "help")
+    fun openAboutPage() = openSubPage(aboutFragment, "关于", "about")
+    fun openAiSettings() = openSubPage(aiSettingsFragment, "AI 接口设置", "aiPage")
+    fun openUpdatePage() = openSubPage(updateFragment, "检查更新", "updatePage")
+
+    private fun requestCloseSubPage() {
+        if (subPageTag == "updatePage" && updateFragment.isTransferRunning()) {
+            toast("更新正在检查或下载，请稍候")
+            return
+        }
+        if (subPageTag == "importPage" && importFragment.isImportRunning()) {
+            toast("导入正在写入数据库，请稍候")
+            return
+        }
+        closeSubPage()
+    }
+
+    private fun closeSubPage() {
+        if (!inSubPage) return
+        if (subPageTag == "importPage") clearBillImportSession()
+        inSubPage = false
+        subPageBackCallback.isEnabled = false
+        selectTab(Tab.SETTINGS)
+    }
+
+    private fun clearBillImportSession() {
+        BillImportSession.clear()
+        importFragment.releaseSessionData()
+    }
+
+    /** 导入完成或取消后统一回到设置，并释放内存中的解析结果。 */
+    fun closeImportPage() {
+        if (subPageTag == "importPage" && importFragment.isImportRunning()) return
+        if (subPageTag == "importPage" && inSubPage) closeSubPage()
+    }
+
+    private fun showTab(target: Fragment) {
+        supportFragmentManager.beginTransaction()
+            .hide(homeFragment)
+            .hide(billsFragment)
+            .hide(addFragment)
+            .hide(statsFragment)
+            .hide(settingsFragment)
+            .hide(accountsFragment)
+            .hide(bookManageFragment)
+            .hide(backupFragment)
+            .hide(budgetFragment)
+            .hide(helpFragment)
+            .hide(aboutFragment)
+            .hide(importFragment)
+            .hide(aiSettingsFragment)
+            .hide(updateFragment)
+            .show(target)
+            .commit()
+    }
+
+    private fun updateBottomNav(tab: Tab) {
+        val muted = ContextCompat.getColor(this, R.color.muted)
+        val primary = ContextCompat.getColor(this, R.color.primary)
+        // 图标与文字必须一起变：之前这段只调了 ImageView 的 tint，四个文字标签
+        // 从没被改过，而 layout 里「首页」的图标 tint 和文字色都写死成 primary，
+        // 于是不管切到哪一页，「首页」永远是绿的。
+        binding.iconHome.setColorFilter(if (tab == Tab.HOME) primary else muted)
+        binding.iconBills.setColorFilter(if (tab == Tab.BILLS) primary else muted)
+        binding.iconStats.setColorFilter(if (tab == Tab.STATS) primary else muted)
+        binding.iconSettings.setColorFilter(if (tab == Tab.SETTINGS) primary else muted)
+        binding.labelHome.setTextColor(if (tab == Tab.HOME) primary else muted)
+        binding.labelBills.setTextColor(if (tab == Tab.BILLS) primary else muted)
+        binding.labelStats.setTextColor(if (tab == Tab.STATS) primary else muted)
+        binding.labelSettings.setTextColor(if (tab == Tab.SETTINGS) primary else muted)
+    }
+
+    fun showHomeTab() {
+        selectTab(Tab.HOME)
+    }
+
+    fun showBillsTab() {
+        selectTab(Tab.BILLS)
+    }
+
+    fun startEditTransaction(txId: String) {
+        if (Ledger.transactions.none { it.id == txId }) return
+        // 先建立编辑态再显示页面：全局视图的“禁止新增”检查必须看到非空 editTxId。
+        addFragment.startEdit(txId)
+        selectTab(Tab.ADD)
+    }
+
+    fun refreshAll() {
+        homeFragment.refresh()
+        billsFragment.refresh()
+        addFragment.refresh()
+        statsFragment.refresh()
+        settingsFragment.refresh()
+        accountsFragment.refresh()
+        bookManageFragment.refresh()
+        backupFragment.refresh()
+        budgetFragment.refresh()
+        if (!inSubPage) {
+            binding.toolbar.title = "${currentBookName()} ▾"
+            binding.toolbar.contentDescription = "当前账本：${currentBookName()}，点击切换"
+        }
+    }
+
+    fun toast(msg: String) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    /* ---------- 导出 ---------- */
+
+    fun startExport(password: String) {
+        val pwd = password
+        Thread {
+            try {
+                val text = Backup.buildExport(pwd)
+                runOnUiThread {
+                    pendingExportText = text
+                    pendingExportEncrypted = pwd.isNotEmpty()
+                    val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "application/json"
+                        putExtra(Intent.EXTRA_TITLE, backupFileName())
+                    }
+                    startActivityForResult(intent, REQ_EXPORT)
+                }
+            } catch (e: Exception) {
+                runOnUiThread { toast("导出失败：${e.message}") }
+            }
+        }.start()
+    }
+
+    fun startImport() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        startActivityForResult(intent, REQ_IMPORT)
+    }
+
+    /** 微信/支付宝/通用表格三条入口都进入同一套解析与确认页。 */
+    fun startBillImport(sourceHint: String) {
+        pendingBillImportHint = sourceHint
+        val mimeTypes = when (sourceHint) {
+            "wechat", "alipay" -> arrayOf(
+                "text/*",
+                "text/csv",
+                "text/comma-separated-values",
+                "application/csv",
+                "application/octet-stream"
+            )
+            else -> arrayOf(
+                "text/*",
+                "text/csv",
+                "text/comma-separated-values",
+                "application/csv",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "application/octet-stream"
+            )
+        }
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivityForResult(intent, REQ_IMPORT_BILLS)
+    }
+
+    /* ---------- AI 截图识别 ---------- */
+
+    fun startAiOcr() {
+        if (resolveAiAccess() == null) return
+        val options = arrayOf("从相册选择", "拍照")
+        AlertDialog.Builder(this)
+            .setTitle("AI 识别账单截图")
+            .setItems(options) { _, which ->
+                if (which == 0) startOcrGallery() else startOcrCamera()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun startOcrGallery() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivityForResult(intent, REQ_AI_OCR_GALLERY)
+    }
+
+    private fun startOcrCamera() {
+        cleanupCameraFile()
+        try {
+            val dir = File(cacheDir, "ocr").apply { mkdirs() }
+            val file = File.createTempFile("bill_", ".jpg", dir)
+            val uri = FileProvider.getUriForFile(
+                this, "$packageName.fileprovider", file
+            )
+            pendingCameraFile = file
+            pendingCameraUri = uri
+            val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                clipData = android.content.ClipData.newRawUri("ocr_camera", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            }
+            startActivityForResult(intent, REQ_AI_OCR_CAMERA)
+        } catch (e: Exception) {
+            cleanupCameraFile()
+            toast("无法启动相机：${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    private fun resolveAiAccess(): AiAccess? {
+        val config = AiConfigStore.load()
+        AiConfigStore.validate(config)?.let {
+            showAiSetupNeeded(it)
+            return null
+        }
+        return when (val secret = SecureStore.loadSecret()) {
+            is SecretResult.Success -> AiAccess(config, secret.value)
+            SecretResult.NotConfigured -> {
+                showAiSetupNeeded("尚未配置 AI 接口")
+                null
+            }
+            SecretResult.KeyUnavailable -> {
+                showAiSetupNeeded("API Key 已失效（重装或系统变更），请重新填写")
+                null
+            }
+            SecretResult.DecryptionFailed -> {
+                showAiSetupNeeded("API Key 数据异常，请重新填写")
+                null
+            }
+        }
+    }
+
+    private fun showAiSetupNeeded(message: String) {
+        AlertDialog.Builder(this)
+            .setTitle("需要配置 AI 接口")
+            .setMessage(message)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("去配置") { _, _ -> openAiSettings() }
+            .show()
+    }
+
+    private fun prepareOcrImage(uri: Uri, cleanupFile: File? = null) {
+        val access = resolveAiAccess()
+        if (access == null) {
+            cleanupFile?.delete()
+            return
+        }
+        toast("正在压缩图片…")
+        Thread {
+            try {
+                val base64 = AiImage.compressToJpegBase64(this, uri)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    confirmOcrUpload(base64, access)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    toast("图片处理失败：${e.message ?: e.javaClass.simpleName}")
+                }
+            } finally {
+                cleanupFile?.delete()
+            }
+        }.start()
+    }
+
+    private fun confirmOcrUpload(jpegBase64: String, access: AiAccess) {
+        val provider = access.config.providerName
+        val message = "本次识别会把账单截图上传至你配置的 AI 服务商（$provider）。\n" +
+            "截图包含金额、商户、时间等信息，请确认你信任该服务商。\n" +
+            "识别结果可能不准确，请在下一步逐条核对。API 费用由你自行承担。"
+        AlertDialog.Builder(this)
+            .setTitle("上传前确认")
+            .setMessage(message)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("确认上传并识别") { _, _ ->
+                runOcrRecognition(jpegBase64, access)
+            }
+            .show()
+    }
+
+    private fun runOcrRecognition(jpegBase64: String, access: AiAccess) {
+        val progress = AlertDialog.Builder(this)
+            .setMessage("正在上传并识别…")
+            .setCancelable(false)
+            .create()
+        progress.show()
+        val importContext = buildBillImportContext()
+        Thread {
+            try {
+                val content = AiService.recognizeImage(
+                    access.config, access.key, jpegBase64
+                )
+                val parsed = AiOcrParser.parse(content, importContext)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    progress.dismiss()
+                    BillImportSession.set(parsed)
+                    openSubPage(importFragment, "核对 AI 识别结果", "importPage")
+                    importFragment.loadSession()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    progress.dismiss()
+                    AlertDialog.Builder(this)
+                        .setTitle("AI 识别失败")
+                        .setMessage(e.message ?: e.javaClass.simpleName)
+                        .setPositiveButton("知道了", null)
+                        .show()
+                }
+            }
+        }.start()
+    }
+
+    private fun cleanupCameraFile() {
+        pendingCameraUri = null
+        pendingCameraFile?.delete()
+        pendingCameraFile = null
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != Activity.RESULT_OK) {
+            if (requestCode == REQ_AI_OCR_CAMERA) cleanupCameraFile()
+            return
+        }
+        when (requestCode) {
+            REQ_EXPORT -> {
+                val uri = data?.data ?: return
+                val text = pendingExportText ?: return
+                val encrypted = pendingExportEncrypted
+                writeToUri(uri, text)
+                Ledger.addSyncHistory(
+                    direction = "export", mode = "export",
+                    added = 0, updated = 0, skipped = 0, removed = 0,
+                    deviceId = Ledger.deviceId(), exportedAt = nowIso()
+                )
+                backupFragment.refresh()
+                toast(if (encrypted) "备份已导出（已加密）" else "备份已导出")
+            }
+            REQ_IMPORT -> {
+                val uri = data?.data ?: return
+                readUri(uri) { text -> handleImportText(text) }
+            }
+            REQ_IMPORT_BILLS -> {
+                val uri = data?.data ?: return
+                loadBillImportFile(uri)
+            }
+            REQ_AI_OCR_GALLERY -> {
+                val uri = data?.data ?: return
+                prepareOcrImage(uri)
+            }
+            REQ_AI_OCR_CAMERA -> {
+                val uri = pendingCameraUri
+                val file = pendingCameraFile
+                pendingCameraUri = null
+                pendingCameraFile = null
+                if (uri == null) {
+                    file?.delete()
+                    toast("未取得拍照文件")
+                    return
+                }
+                prepareOcrImage(uri, file)
+            }
+        }
+    }
+
+    private fun writeToUri(uri: Uri, text: String) {
+        try {
+            contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+        } catch (e: Exception) {
+            toast("写入失败：${e.message}")
+        }
+    }
+
+    private fun readUri(uri: Uri, onDone: (String) -> Unit) {
+        Thread {
+            try {
+                val text = contentResolver.openInputStream(uri)
+                    ?.bufferedReader(Charsets.UTF_8)
+                    ?.use { it.readText() }
+                    ?: ""
+                runOnUiThread { onDone(text) }
+            } catch (e: Exception) {
+                runOnUiThread { toast("读取文件失败：${e.message}") }
+            }
+        }.start()
+    }
+
+    private fun loadBillImportFile(uri: Uri) {
+        val (fileName, declaredSize) = queryFileMeta(uri)
+        if (declaredSize != null && declaredSize > TableParser.MAX_FILE_BYTES) {
+            showImportError("文件超过 20 MB，已取消导入")
+            return
+        }
+        val importContext = buildBillImportContext()
+        toast("正在解析账单…")
+        Thread {
+            var bytes: ByteArray? = null
+            try {
+                bytes = readBillImportBytes(uri)
+                val parsed = BillImporter.parse(
+                    bytes = bytes,
+                    fileName = fileName,
+                    sourceHint = pendingBillImportHint,
+                    context = importContext
+                )
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    BillImportSession.set(parsed)
+                    openSubPage(importFragment, "导入账单", "importPage")
+                    importFragment.loadSession()
+                }
+            } catch (e: ImportFormatException) {
+                val payload = bytes?.let {
+                    runCatching { AiTableFallback.prepare(it, fileName) }.getOrNull()
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (payload != null) {
+                        offerAiTableMapping(payload, fileName, e.message ?: "无法识别表格格式")
+                    } else {
+                        showImportError(e.message ?: "无法解析该文件")
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    showImportError("读取或解析失败：${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+        }.start()
+    }
+
+    private fun offerAiTableMapping(payload: AiTablePayload, fileName: String, error: String) {
+        AlertDialog.Builder(this)
+            .setTitle("无法识别表格格式")
+            .setMessage("$error\n\n可使用 AI 根据表头和前 20 行识别列映射。只有你确认后才会上传这段预览。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("AI 解析") { _, _ ->
+                val access = resolveAiAccess() ?: return@setPositiveButton
+                confirmAiTableUpload(payload, fileName, access)
+            }
+            .show()
+    }
+
+    private fun confirmAiTableUpload(
+        payload: AiTablePayload,
+        fileName: String,
+        access: AiAccess
+    ) {
+        val view = DialogAiTableConfirmBinding.inflate(layoutInflater)
+        view.tvAiTableIntro.text =
+            "将表格的表头和前 20 行上传至 ${access.config.providerName}，仅用于识别列映射。"
+        view.tvAiTablePreview.text = payload.previewText
+        view.tvAiTablePrivacy.text =
+            "表格内容可能包含金额、商户等账单信息；请确认你信任该服务商。AI 费用由你自行承担。"
+        AlertDialog.Builder(this)
+            .setTitle("确认上传表格预览")
+            .setView(view.root)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("确认上传并解析") { _, _ ->
+                runAiTableMapping(payload, fileName, access)
+            }
+            .show()
+    }
+
+    private fun runAiTableMapping(
+        payload: AiTablePayload,
+        fileName: String,
+        access: AiAccess
+    ) {
+        val progress = AlertDialog.Builder(this)
+            .setMessage("正在让 AI 识别列映射…")
+            .setCancelable(false)
+            .create()
+        progress.show()
+        val importContext = buildBillImportContext()
+        Thread {
+            try {
+                val content = AiService.mapTableColumns(
+                    access.config, access.key, payload.previewText
+                )
+                val result = AiTableFallback.buildResult(
+                    payload, content, fileName, importContext
+                )
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    progress.dismiss()
+                    BillImportSession.set(result)
+                    openSubPage(importFragment, "核对 AI 解析结果", "importPage")
+                    importFragment.loadSession()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    progress.dismiss()
+                    AlertDialog.Builder(this)
+                        .setTitle("AI 表格解析失败")
+                        .setMessage(e.message ?: e.javaClass.simpleName)
+                        .setPositiveButton("知道了", null)
+                        .show()
+                }
+            }
+        }.start()
+    }
+
+    private fun buildBillImportContext(): ImportContext {
+        val accounts = Ledger.accounts.map { ImportAccountRef(it.id, it.name, it.type) }
+        val categories = Ledger.categories.map { ImportCategoryRef(it.id, it.name, it.kind) }
+        val keys = Ledger.transactions.mapTo(mutableSetOf()) {
+            BillImporter.duplicateKey(
+                it.date, it.amount, it.kind, it.fromAccountId, it.toAccountId, it.note
+            )
+        }
+        return ImportContext(
+            accounts = accounts,
+            categories = categories,
+            defaultAccountId = Ledger.accounts.firstOrNull()?.id.orEmpty(),
+            existingDuplicateKeys = keys
+        )
+    }
+
+    private fun readBillImportBytes(uri: Uri): ByteArray {
+        val input = contentResolver.openInputStream(uri)
+            ?: throw ImportFormatException("无法读取所选文件")
+        input.use { stream ->
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            var total = 0L
+            while (true) {
+                val n = stream.read(buffer)
+                if (n < 0) break
+                total += n
+                if (total > TableParser.MAX_FILE_BYTES) {
+                    throw ImportFormatException("文件超过 20 MB，已取消导入")
+                }
+                out.write(buffer, 0, n)
+            }
+            return out.toByteArray()
+        }
+    }
+
+    private fun queryFileMeta(uri: Uri): Pair<String, Long?> {
+        var name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "导入账单"
+        var size: Long? = null
+        try {
+            contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIndex >= 0 && !cursor.isNull(nameIndex)) {
+                        name = cursor.getString(nameIndex).ifBlank { name }
+                    }
+                    val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                        size = cursor.getLong(sizeIndex)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // 部分文件提供方不返回元数据，读取时仍会按 20 MB 实际上限拦截。
+        }
+        return name to size
+    }
+
+    private fun showImportError(message: String) {
+        if (isFinishing || isDestroyed) return
+        AlertDialog.Builder(this)
+            .setTitle("无法导入")
+            .setMessage(message)
+            .setPositiveButton("知道了", null)
+            .show()
+    }
+
+    /* ---------- 导入流程 ---------- */
+
+    private fun handleImportText(text: String) {
+        if (text.isBlank()) {
+            toast("文件是空的")
+            return
+        }
+        val parsed = try {
+            Backup.parseBackupText(text)
+        } catch (e: Exception) {
+            toast(e.message ?: "导入失败")
+            return
+        }
+        when (parsed) {
+            is Backup.Parsed.Plain -> verifyAndPreview(parsed.data, parsed.checksum, parsed.meta)
+            is Backup.Parsed.Encrypted -> promptImportPassword(parsed)
+        }
+    }
+
+    private fun promptImportPassword(parsed: Backup.Parsed.Encrypted) {
+        val dialogView = layoutInflater.inflate(R.layout.dialog_unlock, null)
+        val input = dialogView.findViewById<EditText>(R.id.unlockPwdInput)
+        val dialog = AlertDialog.Builder(this)
+            .setView(dialogView)
+            .create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+
+        var showing = false
+        dialogView.findViewById<android.widget.ImageView>(R.id.btnTogglePwd).setOnClickListener {
+            showing = !showing
+            input.inputType = if (showing) {
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            } else {
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            input.setSelection(input.text.length)
+        }
+        dialogView.findViewById<android.widget.Button>(R.id.btnUnlockCancel)
+            .setOnClickListener { dialog.dismiss() }
+        dialogView.findViewById<android.widget.Button>(R.id.btnUnlockOk).setOnClickListener {
+            dialog.dismiss()
+            unlockInBackground(parsed, input.text.toString())
+        }
+        dialog.show()
+    }
+
+    private fun unlockInBackground(parsed: Backup.Parsed.Encrypted, password: String) {
+        Thread {
+            try {
+                val (data, checksum) = Backup.unlock(parsed, password)
+                runOnUiThread { verifyAndPreview(data, checksum, parsed.meta) }
+            } catch (e: Exception) {
+                runOnUiThread { toast("密码不对，请重试") }
+            }
+        }.start()
+    }
+
+    private fun verifyAndPreview(data: JsonElement, checksum: String, meta: JsonObject) {
+        if (checksum.isNotEmpty()) {
+            val cs = Backup.checksumOf(Backup.canonicalDataString(data))
+            if (cs != checksum) {
+                toast("文件校验失败，可能传输中损坏，请重新传输")
+                return
+            }
+        }
+        ImportPreviewDialogFragment.newInstance(data, meta)
+            .show(supportFragmentManager, "importPreview")
+    }
+
+    fun importDone(counts: Backup.PlanCounts, mode: String) {
+        val suffix = when {
+            mode == "overwrite" -> " · 删除 ${counts.removed}"
+            else -> " · 跳过 ${counts.skipped}"
+        }
+        toast("导入完成：新增 ${counts.added} · 更新 ${counts.updated}$suffix")
+        refreshAll()
+    }
+
+    fun importFailed(msg: String) {
+        toast("导入失败：$msg")
+    }
+
+    fun metaDeviceText(meta: JsonObject): String {
+        val device = meta["deviceId"]?.jsonPrimitive?.contentOrNull?.take(8) ?: "另一台设备"
+        val exportedAt = meta["exportedAt"]?.jsonPrimitive?.contentOrNull ?: ""
+        val time = if (exportedAt.isNotEmpty()) fmtDateTime(exportedAt) else "未知"
+        return "备份来自设备 $device · 导出时间 $time"
+    }
+}

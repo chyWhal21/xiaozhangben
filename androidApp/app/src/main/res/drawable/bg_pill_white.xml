@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  快捷填入的白色胶囊：只有一条细描边，不加任何阴影。
+
+  原来用 @drawable/bg_chip_outline + 默认 Button，Material 主题会给 Button
+  加 stateListAnimator（elevation），于是四条边都出现阴影；
+  又因为它被放在横向 LinearLayout 里贴边，看起来像「下面被切掉了」。
+
+  这里只保留 1dp 浅灰描边做「可点」暗示，视觉上干净、与卡片同色系，
+  与页面其它 chip 完全一致。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/white" />
+    <stroke
+        android:width="1dp"
+        android:color="@color/line" />
+    <corners android:radius="10dp" />
+</shape>

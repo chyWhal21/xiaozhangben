@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+    <!-- 分类图标圆形底（选中：绿色） -->
+    <solid android:color="@color/primary" />
+</shape>

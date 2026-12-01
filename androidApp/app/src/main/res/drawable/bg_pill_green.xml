@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  「今天 / 昨天 / 管理」这类小胶囊按钮。
+
+  设计取舍：
+  - 底色用 primary_on，它已统一指向 primary(#2DBF6F)——即首页大卡片的那个绿，
+    全站绿色因此完全一致。注意白字在 #2DBF6F 上对比度仅 2.39:1（低于 AA），
+    这是为「绿色统一」做的取舍；日后若要提对比度，改 colors.xml 里 primary 一处即可全局生效。
+  - 圆角 18dp 是「胶囊但不满圆」：按钮高 34dp，半径取一半会变成正圆两端，
+    用户明确要求「不要太圆」，所以固定 18dp，小尺寸下看是圆角矩形而非药丸。
+  - stateListAnimator 由控件侧设 @null，避免 Material 自带的全边阴影。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/primary_button" />
+    <corners android:radius="10dp" />
+</shape>

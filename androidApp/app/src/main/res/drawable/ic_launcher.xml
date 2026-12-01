@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 应用图标：绿色账本（随主题绿色统一） -->
+    <path
+        android:fillColor="@color/primary_dark"
+        android:pathData="M12,0 L96,0 A12,12 0 0 1 108,12 L108,96 A12,12 0 0 1 96,108 L12,108 A12,12 0 0 1 0,96 L0,12 A12,12 0 0 1 12,0 Z" />
+    <path
+        android:fillColor="@color/white"
+        android:pathData="M22,26 L86,26 A4,4 0 0 1 90,30 L90,84 A4,4 0 0 1 86,88 L22,88 A4,4 0 0 1 18,84 L18,30 A4,4 0 0 1 22,26 Z" />
+    <path
+        android:fillColor="@color/primary"
+        android:pathData="M22,40 L86,40 L86,46 L22,46 Z" />
+    <path
+        android:fillColor="@color/primary"
+        android:pathData="M22,56 L86,56 L86,62 L22,62 Z" />
+    <path
+        android:fillColor="@color/primary"
+        android:pathData="M22,72 L62,72 L62,78 L22,78 Z" />
+    <path
+        android:fillColor="@color/expense"
+        android:pathData="M72,72 L86,72 L86,84 L72,84 Z" />
+</vector>

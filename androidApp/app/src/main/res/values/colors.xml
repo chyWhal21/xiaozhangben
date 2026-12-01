@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!--
+      ============================================================
+      调色板（唯一色源）
+      ============================================================
+      规则：同一种颜色只定义一次，其他名字一律用 <color> 指向它，
+            不再出现「两个名字两个值」或「同一色值散落多处」。
+
+      绿色家族（按深浅排序，同色系不同用途）：
+        primary_dark #1E9A5A   深    —— 首页卡片渐变的终点、图标描边
+        primary      #2DBF6F   标准  —— 品牌绿。首页大卡片就是这个绿（与 v3.1 一致），
+                                       所有绿色元素统一到这里
+        primary_light #4DD88A  浅    —— 仅用于渐变提亮
+    -->
+
+    <!-- ────────── 绿色 ────────── -->
+    <color name="primary">#2DBF6F</color>
+    <color name="primary_dark">#1E9A5A</color>
+    <color name="primary_light">#4DD88A</color>
+    <color name="primary_bg">#E8F8EF</color>
+    <color name="primary_ripple">#D1F2DE</color>
+    <!--
+      「可交互按钮」专用色。当前 = primary(#2DBF6F)，与页面装饰绿完全一致。
+
+      历史：v4.2.8 曾把按钮单独加深到 #17804A（白字对比度 4.97:1，达到 WCAG AA），
+      目的是解决白字在 #2DBF6F 上只有 2.39:1、看起来「糊在绿里」的问题。
+      但用户实测后认为深绿不好看，要求改回 #2DBF6F，故恢复为别名。
+
+      保留这个别名（而不是把 drawable 改回直接写 @color/primary）的原因：
+      按钮底色与页面装饰绿是两个独立的设计决策，现在是同一个值不代表永远如此。
+      将来若只想调按钮（或只想调装饰色），改这一行 / 改 primary 一行即可，
+      两边互不影响，不必再逐个改 7 个 drawable。
+
+      已知取舍：白字在 #2DBF6F 上对比度 2.39:1，低于 WCAG AA 的 4.5:1。
+      这是用户明确选择保留的观感，记录在此，不再作为缺陷反复提出。
+    -->
+    <color name="primary_button">@color/primary</color>
+    <!--
+      「绿底上的白字」专用色。已统一为 primary，即和首页大卡片同一个绿。
+      注意：白字在 #2DBF6F 上的对比度只有 2.39:1，低于 WCAG AA 的 4.5:1。
+      这是 v3.1 以来的既有观感，用户明确要求保持统一，故不做明暗区分；
+      若日后觉得看不清，只需把色板上这一行和 primary 一起改深即可，
+      所有绿底元素会同步变化。
+    -->
+    <color name="primary_on">@color/primary</color>
+
+    <!-- ────────── 橙色（支出）────────── -->
+    <color name="expense">#F5A623</color>
+    <color name="expense_dark">#E08F0F</color>
+    <color name="expense_bg">#FFF7E6</color>
+
+    <!-- ────────── 收入 ────────── -->
+    <!-- 收入绿就是品牌绿，指向 primary，避免出现两份绿色定义 -->
+    <color name="income">@color/primary</color>
+    <color name="income_bg">@color/primary_bg</color>
+
+    <!-- ────────── 文字 ────────── -->
+    <color name="ink">#1F2937</color>
+    <color name="muted">#6B7280</color>
+    <!--
+      更浅的灰，仅用于「不可用/占位」文字（如隐藏答案的提示）。
+      白底 2.54:1，达不到正文标准，所以**只能用于非关键信息**。
+    -->
+    <color name="muted_light">#9CA3AF</color>
+    <!-- 日历里上月/下月的日期数字，比 muted_light 更淡 -->
+    <color name="calendar_muted">#C4C9D1</color>
+
+    <!-- ────────── 背景 / 线条 ────────── -->
+    <color name="bg">#F7F9FC</color>
+    <color name="card">#FFFFFF</color>
+    <color name="line">#E8EAED</color>
+    <!--
+      图表网格线。原来 Charts.kt 里写死 #E5E7EB，与 line #E8EAED 几乎同色
+      （1.24:1 vs 1.21:1），没有存在意义，统一并入 line。
+    -->
+    <color name="grid">@color/line</color>
+    <color name="chip_bg">#F0F4F8</color>
+    <color name="chip_bg_active">@color/primary</color>
+    <color name="transfer_bg">#EEF4FE</color>
+    <color name="white">#FFFFFF</color>
+
+    <!-- ────────── 辅助蓝 ────────── -->
+    <color name="blue">#378ADD</color>
+    <color name="blue_light">#5CA3E8</color>
+
+    <!-- ────────── 状态色 ────────── -->
+    <color name="warn">#B45309</color>
+    <color name="warn_bg">#FEF3C7</color>
+    <!-- 绿底上的删除字：原 #F5A623 压绿底偏糊，提亮后清晰 -->
+    <color name="danger_on_green">#FFD54A</color>
+    <color name="pressed_overlay">#33000000</color>
+    <color name="disabled_overlay">#66FFFFFF</color>
+
+    <!--
+      ────────── 图表色板 ──────────
+      Charts.kt 直接按 cat_1..cat_10 的顺序取色，所以这里的顺序就是图例顺序。
+      第 1 色固定是品牌绿（最大块），第 2 色是支出橙。
+      原来 cat_1..cat_8 定义了但全项目没有一处引用，Charts.kt 又自己复制了一份
+      且顺序与这里不一致（第 4/5 位互换），现已统一。
+    -->
+    <color name="cat_1">@color/primary</color>
+    <color name="cat_2">@color/expense</color>
+    <color name="cat_3">@color/blue</color>
+    <color name="cat_4">#E24B4A</color>
+    <color name="cat_5">#9B59B6</color>
+    <color name="cat_6">#16A085</color>
+    <color name="cat_7">#E67E22</color>
+    <color name="cat_8">#34495E</color>
+    <color name="cat_9">#1D9E75</color>
+    <color name="cat_10">#C0392B</color>
+
+</resources>

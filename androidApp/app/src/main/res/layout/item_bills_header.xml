@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  账单页列表头部：搜索栏 + 「全部账单」标题。
+  改为列表的第一个 item 后，它会随列表一起滚走（用户已确认接受）。
+
+  内边距说明：
+    左右 16dp / 顶部 16dp 由外层 RecyclerView 的 padding 提供，这里不重复。
+
+    paddingBottom=10dp 是还原 v3.1/v4.3.2 原始布局的关键：
+    原 file 里 RecyclerView 带 android:layout_marginTop="10dp"，
+    即「全部账单」标题行与第一条日期分组头之间留有 10dp。
+    改成单层 RecyclerView 后这个 margin 无处可放，必须在头部底边补回，
+    否则实测间距会从 28.09dp 缩到 17.81dp（差 10.28dp）。
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingBottom="10dp">
+
+    <!-- 搜索 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal">
+
+        <EditText
+            android:id="@+id/searchInput"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_card"
+            android:drawableStart="@android:drawable/ic_menu_search"
+            android:drawableTint="@color/muted"
+            android:hint="搜索备注 / 分类"
+            android:imeOptions="actionSearch"
+            android:inputType="text"
+            android:maxLines="1"
+            android:paddingHorizontal="14dp"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/btnFilter"
+            android:layout_width="wrap_content"
+            android:layout_height="46dp"
+            android:layout_marginStart="10dp"
+            android:background="@drawable/bg_btn_primary"
+            android:paddingHorizontal="16dp"
+            android:stateListAnimator="@null"
+            android:text="筛选"
+            android:textColor="@color/white"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+    <!-- 记录列表标题 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="18dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="全部账单"
+            android:textColor="@color/ink"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnViewAll"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="清除筛选 ›"
+            android:textColor="@color/muted"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/tvEmpty"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="28dp"
+        android:gravity="center"
+        android:text="还没有流水，点下方「＋」开始记账吧"
+        android:textColor="@color/muted"
+        android:textSize="14sp"
+        android:visibility="gone" />
+</LinearLayout>

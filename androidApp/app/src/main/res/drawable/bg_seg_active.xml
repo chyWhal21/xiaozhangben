@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 分段选择器选中项：白色胶囊浮在灰底上 -->
+    <solid android:color="@color/white" />
+    <corners android:radius="18dp" />
+</shape>

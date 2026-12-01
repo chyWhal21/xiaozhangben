@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">小账本</string>
+    <string name="nav_flow">流水</string>
+    <string name="nav_add">记一笔</string>
+    <string name="nav_stats">统计</string>
+    <string name="nav_accounts">账户</string>
+    <string name="action_help">帮助</string>
+    <string name="action_backup">备份</string>
+</resources>

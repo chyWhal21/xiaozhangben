@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  编辑按钮（简明信息栏规范）：绿色圆形背景 + 白色文字/图标
+  尺寸由布局控制（32dp），按下时叠一层半透明黑，不改变尺寸 → 不跳动
+-->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="@color/pressed_overlay">
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="@color/primary_button" />
+        </shape>
+    </item>
+</ripple>

@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  简明信息栏（账单列表 / 首页最近记录 / 统计当日账单 / 月历当日流水 共用同一份布局）
+
+  三段式横向布局，中间列吃满剩余空间：
+    左  固定 38dp 图标圆
+    中  weight=1 的两行文字（分类/标题 + 账户·备注），单行 + 省略号
+    右  金额（wrap_content）+ 两个 44dp 圆形按钮
+
+  宽度预算（v4.2.2：按钮从 28dp 放大到 34dp，字 11sp→13sp）：
+    360dp 小屏、页边距 16dp => 卡片 328dp
+    固定开销 20(内边距) + 38(图标) + 10(间距) + 4 + 金额 + 44*2(按钮盒)
+    实测（微软雅黑真实字宽）：
+      360dp + -¥8,000.00  -> 中间列 98.8dp，4 字分类名(60dp) 放得下
+      411dp + -¥126.10    -> 中间列 161.5dp，很宽裕
+      320dp + -¥1,234,567.89 -> 中间列 31.0dp，仅够 2 字（极端组合，原来也只有 38.5dp）
+    按钮点击区 44dp（>= Android 推荐的 48dp 级可点区），可见圆 34dp。
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginBottom="6dp"
+    android:background="@drawable/bg_card"
+    android:gravity="center_vertical"
+    android:minHeight="58dp"
+    android:orientation="horizontal"
+    android:paddingHorizontal="10dp"
+    android:paddingVertical="9dp">
+
+    <!-- 账单页多选勾选；默认 GONE，首页/统计等共享此布局的页面不出现。 -->
+    <TextView
+        android:id="@+id/txCheck"
+        android:layout_width="20dp"
+        android:layout_height="20dp"
+        android:layout_marginEnd="8dp"
+        android:background="@drawable/bg_cat_circle_active"
+        android:gravity="center"
+        android:includeFontPadding="false"
+        android:text="✓"
+        android:textColor="@color/white"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <!-- 左：分类图标（账单页也把它作为明确的拖动手柄） -->
+    <TextView
+        android:id="@+id/txIcon"
+        android:layout_width="38dp"
+        android:layout_height="38dp"
+        android:background="@drawable/bg_cat_circle"
+        android:gravity="center"
+        android:textSize="18sp" />
+
+    <!-- 中：标题 + 副标题（账户 · 备注），单行省略，不再换行撑高 -->
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="10dp"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/txTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/ink"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/txSub"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="1dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/muted"
+            android:textSize="12sp" />
+    </LinearLayout>
+
+    <!--
+      右：金额，始终完整显示（不参与压缩）。
+      金额字号 13sp：把「改/删」按钮放大的横向空间从金额这一侧补回来，
+      保证中间列留给分类名的宽度不比原来少太多。
+    -->
+    <TextView
+        android:id="@+id/txAmount"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="4dp"
+        android:maxLines="1"
+        android:textColor="@color/expense"
+        android:textSize="13sp"
+        android:textStyle="bold" />
+
+    <!-- 编辑：绿色圆形 + 白色图标（圆 34dp / 字 13sp，比原来 28dp/11sp 更醒目） -->
+    <FrameLayout
+        android:id="@+id/btnTxEdit"
+        android:layout_width="44dp"
+        android:layout_height="44dp"
+        android:layout_marginStart="2dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:clickable="true"
+        android:contentDescription="编辑这笔账"
+        android:focusable="true">
+
+        <TextView
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_action_edit"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:text="改"
+            android:textColor="@color/white"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+    </FrameLayout>
+
+    <!-- 删除：绿色圆形 + 黄色图标（圆 34dp / 字 13sp） -->
+    <FrameLayout
+        android:id="@+id/btnTxDelete"
+        android:layout_width="44dp"
+        android:layout_height="44dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:clickable="true"
+        android:contentDescription="删除这笔账"
+        android:focusable="true">
+
+        <TextView
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_action_delete"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:text="删"
+            android:textColor="@color/danger_on_green"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+    </FrameLayout>
+
+</LinearLayout>

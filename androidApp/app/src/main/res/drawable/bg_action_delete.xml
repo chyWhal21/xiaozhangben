@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  删除按钮（简明信息栏规范）：绿色圆形背景 + 黄色文字/图标
+  黄色用 danger_on_green(#FFD54A)，在绿底上比原 #F5A623 更清晰；
+  与编辑按钮同尺寸、同圆角、同占位，视觉协调且易于点击
+-->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="@color/pressed_overlay">
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="@color/primary_button" />
+        </shape>
+    </item>
+</ripple>

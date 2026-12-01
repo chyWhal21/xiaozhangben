@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  分类管理列表项（v4 新增）：沿用「简明信息栏」的视觉规范
+  [图标] [分类名 + 类型徽标] ............ [改] [删]
+  编辑 = 绿色圆形 + 白字；删除 = 绿色圆形 + 黄字；两者同尺寸 32dp，触控区补足到 44dp 高
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginBottom="8dp"
+    android:background="@drawable/bg_card"
+    android:gravity="center_vertical"
+    android:minHeight="60dp"
+    android:orientation="horizontal"
+    android:paddingHorizontal="12dp"
+    android:paddingVertical="10dp">
+
+    <!-- 图标 -->
+    <TextView
+        android:id="@+id/catIcon"
+        android:layout_width="36dp"
+        android:layout_height="36dp"
+        android:background="@drawable/bg_cat_circle"
+        android:gravity="center"
+        android:textSize="18sp" />
+
+    <!-- 中间：名称 + 类型徽标。weight=1 吃满剩余空间，避免挤压右侧按钮 -->
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/catName"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/ink"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/catBadge"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/muted"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <!-- 编辑：绿色圆形 + 白字 -->
+    <FrameLayout
+        android:id="@+id/btnCatEdit"
+        android:layout_width="44dp"
+        android:layout_height="44dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:clickable="true"
+        android:contentDescription="编辑分类"
+        android:focusable="true">
+
+        <TextView
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_action_edit"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:text="改"
+            android:textColor="@color/white"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+    </FrameLayout>
+
+    <!-- 删除：绿色圆形 + 黄字 -->
+    <FrameLayout
+        android:id="@+id/btnCatDel"
+        android:layout_width="44dp"
+        android:layout_height="44dp"
+        android:layout_marginStart="2dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:clickable="true"
+        android:contentDescription="删除分类"
+        android:focusable="true">
+
+        <TextView
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_action_delete"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:text="删"
+            android:textColor="@color/danger_on_green"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+    </FrameLayout>
+
+</LinearLayout>
