@@ -38,7 +38,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="只有你主动点击「检查更新」或「下载」时才会联网；应用不会在后台自动检查。"
+                android:text="应用冷启动时会自动检查一次更新信息；手动检查和下载始终由你触发。只有联网检查或下载时才会访问网络。"
                 android:textColor="@color/muted"
                 android:textSize="12sp" />
         </LinearLayout>

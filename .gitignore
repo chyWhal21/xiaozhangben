@@ -24,9 +24,10 @@ verification/jvm/out-*/
 verification/artifact-temp/
 *.class
 
-# Release history: publish only the current dev6 APK
+# Release history: publish only the current release APK
 releases/*.apk
 !releases/xiaozhangben-v6.0.0-dev6.apk
+!releases/xiaozhangben-v6.0.0.apk
 
 # OS / editor / temporary files
 .DS_Store

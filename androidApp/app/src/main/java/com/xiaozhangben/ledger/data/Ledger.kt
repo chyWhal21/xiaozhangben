@@ -10,6 +10,14 @@ import com.xiaozhangben.ledger.util.uuid
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
+/** 多选批量的最终字段值；只有和原流水不同的字段才会写库。 */
+data class TransactionBatchEdit(
+    val categoryId: String,
+    val fromAccountId: String,
+    val toAccountId: String,
+    val ledgerId: String
+)
+
 /*
  * 全局状态 + 数据访问（对应网页版 app.js 的 App 对象 + db.js 的 DB）。
  * 所有金额单位为“分”。
@@ -660,6 +668,145 @@ object Ledger {
                 }
             }
             selected.size
+        }
+        reload()
+        Backup.autoBackup()
+        return changed
+    }
+
+    /**
+     * 多选页“完成”时一次性提交暂存的修改、删除和同日排序。
+     * 所有字段校验、更新、删除和排序都在同一个 SQLite 事务内，任一失败整体回滚。
+     */
+    fun applyTransactionEdits(
+        edits: Map<String, TransactionBatchEdit>,
+        deleteIds: Set<String>,
+        orderByDate: Map<String, List<String>> = emptyMap()
+    ): Int {
+        if (edits.isEmpty() && deleteIds.isEmpty() && orderByDate.isEmpty()) return 0
+        require(edits.keys.intersect(deleteIds).isEmpty()) {
+            "同一账单不能既修改又删除"
+        }
+        val byId = transactions.associateBy { it.id }
+        val allIds = edits.keys + deleteIds
+        require(allIds.all { byId.containsKey(it) }) { "部分账单已不存在" }
+
+        val now = nowIso()
+        val changed = transaction {
+            var count = 0
+            for ((id, edit) in edits) {
+                val old = byId.getValue(id)
+                val cv = ContentValues()
+                var dirty = false
+
+                if (edit.categoryId != old.categoryId) {
+                    require(old.kind != "transfer") { "转账没有分类" }
+                    val category = categoryById(edit.categoryId)
+                        ?: throw IllegalArgumentException("目标分类不存在")
+                    require(category.kind == old.kind) { "分类与账单收支类型不一致" }
+                    cv.put("categoryId", edit.categoryId)
+                    dirty = true
+                }
+                if (edit.fromAccountId != old.fromAccountId ||
+                    edit.toAccountId != old.toAccountId
+                ) {
+                    when (old.kind) {
+                        "expense" -> {
+                            require(accountById(edit.fromAccountId) != null) {
+                                "目标账户不存在"
+                            }
+                            require(edit.toAccountId.isEmpty()) {
+                                "支出不能设置转入账户"
+                            }
+                        }
+                        "income" -> {
+                            require(accountById(edit.toAccountId) != null) {
+                                "目标账户不存在"
+                            }
+                            require(edit.fromAccountId == edit.toAccountId) {
+                                "收入账户格式不一致"
+                            }
+                        }
+                        "transfer" -> {
+                            require(accountById(edit.fromAccountId) != null &&
+                                accountById(edit.toAccountId) != null) {
+                                "目标账户不存在"
+                            }
+                            require(edit.fromAccountId != edit.toAccountId) {
+                                "转出和转入账户不能相同"
+                            }
+                        }
+                        else -> throw IllegalArgumentException("未知账单类型")
+                    }
+                    cv.put("fromAccountId", edit.fromAccountId)
+                    cv.put("toAccountId", edit.toAccountId)
+                    dirty = true
+                }
+                if (edit.ledgerId != old.ledgerId) {
+                    require(bookById(edit.ledgerId) != null) { "目标账本不存在" }
+                    cv.put("ledgerId", edit.ledgerId)
+                    dirty = true
+                }
+
+                if (dirty) {
+                    cv.put("updatedAt", now)
+                    if (db.update("transactions", cv, "id=?", arrayOf(id)) != 1) {
+                        throw IllegalStateException("账单更新失败，修改已回滚")
+                    }
+                    count++
+                }
+            }
+            for (id in deleteIds) {
+                if (db.delete("transactions", "id=?", arrayOf(id)) != 1) {
+                    throw IllegalStateException("账单删除失败，修改已回滚")
+                }
+                count++
+            }
+
+            // 排序在更新/删除之后、同一事务内重编号，保证整页数据一致。
+            for ((date, requestedOrder) in orderByDate) {
+                val allDay = mutableListOf<Transaction>()
+                db.rawQuery(
+                    "SELECT * FROM transactions WHERE date=?",
+                    arrayOf(date)
+                ).use { c ->
+                    while (c.moveToNext()) allDay.add(transactionFromCursor(c))
+                }
+                allDay.sortWith(
+                    compareBy<Transaction> { if (it.sort == 0) Int.MAX_VALUE else it.sort }
+                        .thenByDescending { it.createdAt }
+                        .thenBy { it.id }
+                )
+                val visibleAfter = if (currentBookId.isEmpty()) {
+                    allDay
+                } else {
+                    allDay.filter { it.ledgerId == currentBookId }
+                }
+                val requestedVisible = requestedOrder.distinct().mapNotNull { id ->
+                    visibleAfter.firstOrNull { it.id == id }
+                }
+                require(requestedVisible.size == visibleAfter.size &&
+                    requestedVisible.map { it.id }.toSet() == visibleAfter.map { it.id }.toSet()
+                ) {
+                    "排序范围已变化，修改已回滚，请取消后重试"
+                }
+                val requestedIds = requestedVisible.map { it.id }.toSet()
+                val iterator = requestedVisible.iterator()
+                val merged = allDay.map {
+                    if (it.id in requestedIds) iterator.next() else it
+                }
+                merged.forEachIndexed { index, tx ->
+                    val cv = ContentValues().apply {
+                        put("sort", index + 1)
+                        put("updatedAt", now)
+                    }
+                    if (db.update("transactions", cv, "id=?", arrayOf(tx.id)) != 1) {
+                        throw IllegalStateException("排序保存失败，修改已回滚")
+                    }
+                }
+                count++
+            }
+            count
         }
         reload()
         Backup.autoBackup()

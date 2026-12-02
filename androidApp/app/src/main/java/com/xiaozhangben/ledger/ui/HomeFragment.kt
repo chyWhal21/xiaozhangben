@@ -140,8 +140,9 @@ class HomeFragment : Fragment() {
 }
 
 /**
- * 首页与统计页共用的本月预算卡渲染。
- * 月份始终取当前系统年月；统计页的浏览年月不会传入这里。
+ * 首页与统计页共用的预算卡渲染。
+ * [showSystemMonth] 为 true 时显示统计页正在浏览的完整年月；
+ * 首页保持“本月预算”并使用传入的默认当前系统年月。
  */
 internal fun renderBudgetCard(
     card: View,
@@ -153,11 +154,12 @@ internal fun renderBudgetCard(
     remainingView: TextView,
     progressTrack: View,
     progressFill: View,
-    showSystemMonth: Boolean
+    showSystemMonth: Boolean,
+    year: Int = Calendar.getInstance().get(Calendar.YEAR),
+    month: Int = Calendar.getInstance().get(Calendar.MONTH) + 1
 ) {
-    val now = Calendar.getInstance()
-    val currentYear = now.get(Calendar.YEAR)
-    val currentMonth = now.get(Calendar.MONTH) + 1
+    val currentYear = year
+    val currentMonth = month
     val budget = Ledger.currentBudgetView(currentYear, currentMonth)
     if (budget == null) {
         card.visibility = View.GONE
@@ -166,7 +168,7 @@ internal fun renderBudgetCard(
 
     card.visibility = View.VISIBLE
     titleView.text = if (showSystemMonth) {
-        "本月预算 · ${currentYear}年${currentMonth}月"
+        "月预算 · ${currentYear}年${currentMonth}月"
     } else {
         "本月预算"
     }
@@ -299,7 +301,7 @@ class TxAdapter(
      * （RecyclerView 在 ScrollView 里用 wrap_content 时高度会被测量约束截断，
      *  导致「展开后只显示一条」）。
      */
-    fun bindItemView(b: ItemTxBinding, t: Transaction) {
+    fun bindItemView(b: ItemTxBinding, t: Transaction, pendingDeleted: Boolean = false) {
         val ctx = b.root.context
         val cat = Ledger.categoryById(t.categoryId)
         val from = Ledger.accountById(t.fromAccountId)
@@ -339,6 +341,13 @@ class TxAdapter(
         b.btnTxEdit.setOnClickListener { onEdit(t.id) }
         b.btnTxDelete.setOnClickListener { onDelete(t.id) }
         b.root.setOnClickListener { onEdit(t.id) }
+
+        b.root.alpha = if (pendingDeleted) 0.55f else 1f
+        if (pendingDeleted) {
+            val oldSub = b.txSub.text?.toString().orEmpty()
+            b.txSub.text = if (oldSub.isBlank()) "待删除" else "$oldSub · 待删除"
+            b.txSub.visibility = View.VISIBLE
+        }
     }
 
     private fun circleBg(ctx: android.content.Context, colorRes: Int): GradientDrawable =

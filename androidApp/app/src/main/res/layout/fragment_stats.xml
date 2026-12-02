@@ -173,7 +173,7 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- 当前系统月的预算使用情况，不随统计浏览年月变化 -->
+        <!-- 月视图预算：跟随上方浏览月份；日/年视图由代码隐藏。 -->
         <LinearLayout
             android:id="@+id/budgetCard"
             android:layout_width="match_parent"

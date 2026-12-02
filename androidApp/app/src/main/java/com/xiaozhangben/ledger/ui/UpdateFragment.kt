@@ -38,8 +38,18 @@ class UpdateFragment : Fragment() {
     private var generation = 0
     private var lastProgressPercent = -1
     private lateinit var installedVersion: InstalledAppVersion
+    private var pendingAutoDownload: UpdateManifest? = null
 
     fun isTransferRunning(): Boolean = checkRunning || downloadRunning
+
+    /**
+     * 冷启动发现新版后，用户点“立即更新”时调用。先把请求挂起，
+     * 等更新页真正显示（或视图已存在）后才开始下载。
+     */
+    fun queueAutoDownload(manifest: UpdateManifest) {
+        pendingAutoDownload = manifest
+        tryStartPendingAutoDownload()
+    }
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -78,6 +88,23 @@ class UpdateFragment : Fragment() {
             renderIdle("检测到本进程已下载并通过校验的安装包", hideInstall = false)
         } else {
             renderIdle("尚未检查更新", hideInstall = true)
+        }
+        tryStartPendingAutoDownload()
+    }
+
+    override fun onHiddenChanged(hidden: Boolean) {
+        super.onHiddenChanged(hidden)
+        if (!hidden) tryStartPendingAutoDownload()
+    }
+
+    private fun tryStartPendingAutoDownload() {
+        val manifest = pendingAutoDownload ?: return
+        val activity = activity ?: return
+        activity.runOnUiThread {
+            if (isAdded && !isHidden && _binding != null && pendingAutoDownload === manifest) {
+                pendingAutoDownload = null
+                startDownload(manifest)
+            }
         }
     }
 

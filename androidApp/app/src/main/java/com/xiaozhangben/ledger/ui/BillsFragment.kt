@@ -19,6 +19,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.xiaozhangben.ledger.R
 import com.xiaozhangben.ledger.data.Ledger
 import com.xiaozhangben.ledger.data.Transaction
+import com.xiaozhangben.ledger.data.TransactionBatchEdit
 import com.xiaozhangben.ledger.databinding.FilterDialogBinding
 import com.xiaozhangben.ledger.databinding.FragmentBillsBinding
 import com.xiaozhangben.ledger.databinding.ItemBillsFooterBinding
@@ -64,6 +65,15 @@ class BillsFragment : Fragment() {
 
     private var selectionMode = false
     private val selectedIds = linkedSetOf<String>()
+
+    /**
+     * 多选期间只改这两份内存暂存，不写数据库。
+     * 点“完成”才统一提交；点“取消”/切页会丢弃并重建列表。
+     */
+    private val draftTransactions = linkedMapOf<String, Transaction>()
+    private val draftDeletedIds = linkedSetOf<String>()
+    /** 多选期间拖过的日期；点完成后在同一事务里保存。 */
+    private val draftReorderedDates = linkedSetOf<String>()
 
     // ---------- 拖动状态 ----------
 
@@ -138,8 +148,9 @@ class BillsFragment : Fragment() {
         binding.btnBatchAccount.setOnClickListener { showBatchAccountDialog() }
         binding.btnBatchBook.setOnClickListener { showBatchBookDialog() }
         binding.btnBatchDelete.setOnClickListener { confirmBatchDelete() }
-        binding.btnSelectionCancel.setOnClickListener { exitSelection() }
+        binding.btnSelectionCancel.setOnClickListener { cancelSelection() }
         binding.btnSelectionAll.setOnClickListener { selectAllFiltered() }
+        binding.btnSelectionDone.setOnClickListener { commitSelection() }
 
         attachDragHelper()
         observeScroll()
@@ -156,15 +167,32 @@ class BillsFragment : Fragment() {
 
     private fun toggleSelection(id: String) {
         if (!selectionMode) return
-        if (!selectedIds.add(id)) selectedIds.remove(id)
+        if (!selectedIds.add(id)) {
+            selectedIds.remove(id)
+            clearDraftFor(id)
+        }
         // 普通点选只刷新这一行；不会全量刷新，也不触碰 loadedItems。
         syncSelectionUi(changedId = id)
     }
 
+    private fun cancelSelection() {
+        if (!selectionMode && selectedIds.isEmpty() && draftTransactions.isEmpty() &&
+            draftDeletedIds.isEmpty() && draftReorderedDates.isEmpty()
+        ) return
+        val hadDraft = hasDraftChanges()
+        exitSelection()
+        if (hadDraft) reload() else syncSelectionUi()
+    }
+
     private fun exitSelection() {
-        if (!selectionMode && selectedIds.isEmpty()) return
+        if (!selectionMode && selectedIds.isEmpty() && draftTransactions.isEmpty() &&
+            draftDeletedIds.isEmpty() && draftReorderedDates.isEmpty()
+        ) return
         selectionMode = false
         selectedIds.clear()
+        draftTransactions.clear()
+        draftDeletedIds.clear()
+        draftReorderedDates.clear()
         syncSelectionUi()
     }
 
@@ -179,14 +207,63 @@ class BillsFragment : Fragment() {
     private fun syncSelectionUi(changedId: String? = null) {
         if (_binding == null || !::listAdapter.isInitialized) return
         binding.selectionTopBar.visibility = if (selectionMode) View.VISIBLE else View.GONE
-        binding.tvSelectionCount.text = "已选 ${selectedIds.size}"
+        val pending = draftChangeCount()
+        binding.tvSelectionCount.text = if (pending > 0) {
+            "已选 ${selectedIds.size} · 待保存 $pending"
+        } else {
+            "已选 ${selectedIds.size}"
+        }
         binding.batchBar.visibility = if (selectionMode) View.VISIBLE else View.GONE
+        listAdapter.setDraftState(draftTransactions, draftDeletedIds)
         listAdapter.setSelectionState(selectionMode, selectedIds, changedId)
     }
 
+    private fun hasDraftChanges(): Boolean =
+        draftTransactions.isNotEmpty() || draftDeletedIds.isNotEmpty() ||
+            draftReorderedDates.isNotEmpty()
+
+    private fun draftChangeCount(): Int =
+        (draftTransactions.keys + draftDeletedIds).size + draftReorderedDates.size
+
+    private fun clearDraftFor(id: String) {
+        draftTransactions.remove(id)
+        draftDeletedIds.remove(id)
+    }
+
+    private fun editableSelectedIds(): List<String> =
+        selectedIds.filterNot { it in draftDeletedIds }
+
     private fun selectedTransactions(): List<Transaction> {
         val byId = Ledger.transactions.associateBy { it.id }
-        return selectedIds.mapNotNull { byId[it] }
+        return editableSelectedIds().mapNotNull { byId[it] }
+    }
+
+    /** 在内存中修改选中流水；数据库只在“完成”时写一次。 */
+    private fun stageSelected(
+        actionName: String,
+        transform: (Transaction) -> Transaction
+    ) {
+        val ids = editableSelectedIds()
+        if (ids.isEmpty()) {
+            toast("请先选择账单")
+            return
+        }
+        val byId = Ledger.transactions.associateBy { it.id }
+        var changed = 0
+        for (id in ids) {
+            val current = draftTransactions[id] ?: byId[id] ?: continue
+            val next = transform(current)
+            if (next != current) {
+                draftTransactions[id] = next
+                changed++
+            }
+        }
+        if (changed == 0) {
+            toast("所选账单没有变化")
+            return
+        }
+        syncSelectionUi()
+        toast("已暂存$actionName $changed 笔，点「完成」保存")
     }
 
     // ---------- 触底分页 ----------
@@ -366,17 +443,24 @@ class BillsFragment : Fragment() {
                     if (orderedIds.size == expectedIds.size &&
                         orderedIds.toSet() == expectedIds.toSet()
                     ) {
-                        val saved = try {
-                            Ledger.reorderTransactions(orderedIds)
-                            true
-                        } catch (_: Exception) {
-                            listAdapter.restoreDateOrder(date, originalIds)
-                            toast("操作失败，数据未改动")
-                            false
-                        }
-                        if (saved) {
-                            // 保留当前页数和滚动位置；后续分页从新的 flatItems 接着切。
-                            syncPaginationAfterReorder()
+                        if (selectionMode) {
+                            // 多选会话中只暂存排序，点“完成”才写库。
+                            draftReorderedDates.add(date)
+                            syncSelectionUi()
+                            toast("排序修改已暂存，点「完成」保存")
+                        } else {
+                            val saved = try {
+                                Ledger.reorderTransactions(orderedIds)
+                                true
+                            } catch (_: Exception) {
+                                listAdapter.restoreDateOrder(date, originalIds)
+                                toast("操作失败，数据未改动")
+                                false
+                            }
+                            if (saved) {
+                                // 保留当前页数和滚动位置；后续分页从新的 flatItems 接着切。
+                                syncPaginationAfterReorder()
+                            }
                         }
                     } else {
                         listAdapter.restoreDateOrder(date, originalIds)
@@ -547,6 +631,8 @@ class BillsFragment : Fragment() {
         private var errorMsg: String? = null
         private var selectionActive = false
         private var selectionIds: Set<String> = emptySet()
+        private var draftUpdates: Map<String, Transaction> = emptyMap()
+        private var draftDeletedIds: Set<String> = emptySet()
 
         var headerBinding: ItemBillsHeaderBinding? = null
             private set
@@ -558,15 +644,34 @@ class BillsFragment : Fragment() {
         }
 
         fun setRows(list: List<TxAdapter.Row>) {
-            rows = list
+            rows = list.map(::applyDraftRow)
             notifyDataSetChanged()
         }
 
         fun appendRows(more: List<TxAdapter.Row>) {
             if (more.isEmpty()) return
             val start = 1 + rows.size
-            rows = rows + more
+            rows = rows + more.map(::applyDraftRow)
             notifyItemRangeInserted(start, more.size)
+        }
+
+        private fun applyDraftRow(row: TxAdapter.Row): TxAdapter.Row {
+            if (row !is TxAdapter.Row.Item) return row
+            val updated = draftUpdates[row.tx.id] ?: return row
+            return TxAdapter.Row.Item(updated)
+        }
+
+        /** 用内存暂存替换已显示的流水，并标记待删除；不触发数据库操作。 */
+        fun setDraftState(
+            updates: Map<String, Transaction>,
+            deletedIds: Set<String>
+        ) {
+            draftUpdates = updates.toMap()
+            draftDeletedIds = deletedIds.toSet()
+            rows = rows.map(::applyDraftRow)
+            rows.forEachIndexed { index, row ->
+                if (row is TxAdapter.Row.Item) notifyItemChanged(index + 1)
+            }
         }
 
         fun transactionAt(adapterPosition: Int): Transaction? {
@@ -682,7 +787,11 @@ class BillsFragment : Fragment() {
                 is ItemHolder -> {
                     val item = row as? TxAdapter.Row.Item ?: return
                     clearItemHolder(holder.binding)
-                    rowAdapter.bindItemView(holder.binding, item.tx)
+                    rowAdapter.bindItemView(
+                        holder.binding,
+                        item.tx,
+                        pendingDeleted = draftDeletedIds.contains(item.tx.id)
+                    )
                     bindItemInteraction(holder, holder.binding, item.tx)
                 }
             }
@@ -825,7 +934,11 @@ class BillsFragment : Fragment() {
             return null
         }
         val selected = selectedTransactions()
-        if (selected.size != selectedIds.size) {
+        if (selected.isEmpty()) {
+            toast("所选账单都标记为待删除，请先取消删除")
+            return null
+        }
+        if (selected.size != editableSelectedIds().size) {
             toast("所选账单已变化，请刷新后重试")
             return null
         }
@@ -852,7 +965,7 @@ class BillsFragment : Fragment() {
             .setTitle(if (kind == "expense") "选择支出分类" else "选择收入分类")
             .setItems(categories.map { "${it.icon} ${it.name}" }.toTypedArray()) { _, which ->
                 val categoryId = categories[which].id
-                runBatch("修改分类") { ids -> Ledger.batchSetCategory(ids, categoryId) }
+                stageSelected("修改分类") { it.copy(categoryId = categoryId) }
             }
             .show()
     }
@@ -872,12 +985,16 @@ class BillsFragment : Fragment() {
             "expense" -> chooseSingleAccount(
                 "选择支出账户（转出）", accounts
             ) { accountId ->
-                runBatch("修改账户") { ids -> Ledger.batchSetAccount(ids, accountId, "") }
+                stageSelected("修改账户") {
+                    it.copy(fromAccountId = accountId, toAccountId = "")
+                }
             }
             "income" -> chooseSingleAccount(
                 "选择收入账户（转入）", accounts
             ) { accountId ->
-                runBatch("修改账户") { ids -> Ledger.batchSetAccount(ids, "", accountId) }
+                stageSelected("修改账户") {
+                    it.copy(fromAccountId = accountId, toAccountId = accountId)
+                }
             }
             "transfer" -> {
                 if (accounts.size < 2) {
@@ -890,8 +1007,8 @@ class BillsFragment : Fragment() {
                         if (fromId == toId) {
                             toast("转出和转入账户必须不同")
                         } else {
-                            runBatch("修改账户") { ids ->
-                                Ledger.batchSetAccount(ids, fromId, toId)
+                            stageSelected("修改账户") {
+                                it.copy(fromAccountId = fromId, toAccountId = toId)
                             }
                         }
                     }
@@ -915,7 +1032,8 @@ class BillsFragment : Fragment() {
     }
 
     private fun showBatchBookDialog() {
-        if (selectedIds.isEmpty()) {
+        val ids = editableSelectedIds()
+        if (ids.isEmpty()) {
             toast("请先选择账单")
             return
         }
@@ -929,44 +1047,89 @@ class BillsFragment : Fragment() {
             .setTitle("迁移到账本")
             .setItems(books.map { it.name }.toTypedArray()) { _, which ->
                 val targetId = books[which].id
-                runBatch("修改账本") { ids -> Ledger.moveTransactionsToBook(ids, targetId) }
+                stageSelected("修改账本") { it.copy(ledgerId = targetId) }
             }
             .show()
     }
 
     private fun confirmBatchDelete() {
-        if (selectedIds.isEmpty()) {
-            toast("请先选择账单")
-            return
-        }
-        AlertDialog.Builder(requireContext())
-            .setTitle("删除已选的 ${selectedIds.size} 笔记录？")
-            .setMessage("删除后无法恢复（可在「备份」页从自动备份恢复）。")
-            .setNegativeButton("取消", null)
-            .setPositiveButton("确认删除") { _, _ ->
-                runBatch("删除") { ids -> Ledger.batchDelete(ids) }
-            }
-            .show()
-    }
-
-    /** 数据操作全部在事务 API 的 try/catch 内；失败保留多选，成功才退出并 reload。 */
-    private fun runBatch(actionName: String, action: (List<String>) -> Int) {
-        val ids = selectedIds.toList()
+        val ids = editableSelectedIds()
         if (ids.isEmpty()) {
             toast("请先选择账单")
             return
         }
-        val changed = try {
-            val count = action(ids)
-            if (count != ids.size) throw IllegalStateException("批量操作数量不一致")
-            count
+        AlertDialog.Builder(requireContext())
+            .setTitle("标记删除已选的 ${ids.size} 笔记录？")
+            .setMessage("现在只暂存删除；点「完成」后才会真正写入数据库并删除，点「取消」可全部恢复。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("暂存删除") { _, _ ->
+                ids.forEach {
+                    draftDeletedIds.add(it)
+                    draftTransactions.remove(it)
+                }
+                syncSelectionUi()
+                toast("已暂存删除 ${ids.size} 笔，点「完成」保存")
+            }
+            .show()
+    }
+
+    /** 只有点“完成”才把内存暂存一次性写入；失败时保留暂存供修改或取消。 */
+    private fun commitSelection() {
+        if (!selectionMode) return
+        if (!hasDraftChanges()) {
+            exitSelection()
+            return
+        }
+        val originals = Ledger.transactions.associateBy { it.id }
+        val patches = linkedMapOf<String, TransactionBatchEdit>()
+        for ((id, working) in draftTransactions) {
+            if (id in draftDeletedIds) continue
+            val old = originals[id] ?: continue
+            if (working.categoryId != old.categoryId ||
+                working.fromAccountId != old.fromAccountId ||
+                working.toAccountId != old.toAccountId ||
+                working.ledgerId != old.ledgerId
+            ) {
+                patches[id] = TransactionBatchEdit(
+                    categoryId = working.categoryId,
+                    fromAccountId = working.fromAccountId,
+                    toAccountId = working.toAccountId,
+                    ledgerId = working.ledgerId
+                )
+            }
+        }
+        val deleted = draftDeletedIds.toSet()
+        val orderByDate = linkedMapOf<String, List<String>>()
+        for (date in draftReorderedDates) {
+            val ids = listAdapter.orderedIdsForDate(date)
+            if (ids.isNotEmpty()) orderByDate[date] = ids
+        }
+        val total = patches.size + deleted.size + orderByDate.size
+        if (total == 0) {
+            exitSelection()
+            return
+        }
+        try {
+            val changed = Ledger.applyTransactionEdits(patches, deleted, orderByDate)
+            if (changed != total) throw IllegalStateException("部分修改未写入")
         } catch (_: Exception) {
-            toast("操作失败，数据未改动")
+            toast("保存失败，修改尚未生效，可重试或取消")
             return
         }
         exitSelection()
         reload()
-        toast("已${actionName} $changed 笔")
+        val message = buildString {
+            if (patches.isNotEmpty()) append("已保存 ${patches.size} 笔修改")
+            if (deleted.isNotEmpty()) {
+                if (isNotEmpty()) append("，")
+                append("已删除 ${deleted.size} 笔")
+            }
+            if (orderByDate.isNotEmpty()) {
+                if (isNotEmpty()) append("，")
+                append("已保存 ${orderByDate.size} 天排序")
+            }
+        }
+        toast(message.ifEmpty { "已保存" })
     }
 
     // ---------- 筛选 ----------

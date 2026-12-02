@@ -194,7 +194,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
-                        android:text="微信 / 支付宝 / 通用表格（CSV、XLSX）"
+                        android:text="自动识别微信 / 支付宝 / 标准表格（CSV、XLSX）"
                         android:textColor="@color/muted"
                         android:textSize="12sp" />
                 </LinearLayout>
@@ -297,50 +297,6 @@
             </LinearLayout>
 
             <LinearLayout
-                android:id="@+id/rowAiOcr"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:background="?attr/selectableItemBackground"
-                android:clickable="true"
-                android:focusable="true"
-                android:gravity="center_vertical"
-                android:minHeight="68dp"
-                android:orientation="horizontal"
-                android:paddingHorizontal="16dp"
-                android:paddingVertical="12dp">
-
-                <LinearLayout
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="AI 识别截图"
-                        android:textColor="@color/ink"
-                        android:textSize="16sp" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="3dp"
-                        android:text="选图或拍照，上传前二次确认"
-                        android:textColor="@color/muted"
-                        android:textSize="12sp" />
-                </LinearLayout>
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="12dp"
-                    android:text="›"
-                    android:textColor="@color/muted"
-                    android:textSize="24sp" />
-            </LinearLayout>
-
-            <LinearLayout
                 android:id="@+id/rowUpdate"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -370,7 +326,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
-                        android:text="当前 6.0.0-dev6 · 手动检查"
+                        android:text="当前 6.0.0 · 冷启动自动检查"
                         android:textColor="@color/muted"
                         android:textSize="12sp" />
                 </LinearLayout>
@@ -458,7 +414,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
-                        android:text="6.0.0-dev6(560)"
+                        android:text="6.0.0(600)"
                         android:textColor="@color/muted"
                         android:textSize="12sp" />
                 </LinearLayout>

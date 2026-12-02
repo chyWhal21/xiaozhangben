@@ -1,5 +1,6 @@
 package com.xiaozhangben.ledger.ui
 
+import android.os.Build
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -23,7 +24,28 @@ class InfoPageFragment : Fragment() {
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        binding.infoText.text = if (arguments?.getString(ARG_PAGE) == PAGE_ABOUT) ABOUT_TEXT else HELP_TEXT
+        binding.infoText.text =
+            if (arguments?.getString(ARG_PAGE) == PAGE_ABOUT) buildAboutText() else HELP_TEXT
+    }
+
+    private fun buildAboutText(): String {
+        val context = requireContext()
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        val code = if (Build.VERSION.SDK_INT >= 28) {
+            info.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
+        }
+        return """小账本
+版本：${info.versionName}（versionCode $code）
+
+数据存储：本机 SQLite 数据库
+签名证书 SHA-256：
+84a51f27dce2c554336ae45337e343f3685db11f42f81fef8d0c7ba0964d400d
+
+开源组件：AndroidX / Kotlin / Material（Apache-2.0）
+项目许可：MIT；组件许可见 THIRD_PARTY_NOTICES.md"""
     }
 
     override fun onDestroyView() {
@@ -41,44 +63,40 @@ class InfoPageFragment : Fragment() {
         }
 
         private val HELP_TEXT = """
-            1. 记一笔：底部中间「＋」按钮，支持支出、收入、转账三种。记账页的账本卡可直接选择目标账本，默认使用当前账本。
+            1. 记一笔：点底部中间的「＋」，从底部菜单选择「手动填写」或「AI 识别截图」。手动填写支持支出、收入、转账；记账页的账本卡可直接选择目标账本。全局视图下也可以记账，表单默认选择日常账本，只把这一笔写入所选账本，不会改变其它页面仍在使用的全局视图。
 
             2. 快捷填入：常见开销一键填入，也可以自定义模板。
 
             3. 账户：现金、微信、支付宝、银行卡等，每笔收支自动增减对应账户余额。账户和分类都可以长按整行拖动排序，排第一的账户是记账默认账户。
 
-            4. 统计：支持日、月、年收支、分类占比、趋势、日历和分类明细。
+            4. 统计：支持日、月、年收支、分类占比、趋势、日历和分类明细。月视图预算跟随浏览月份；日/年视图不显示预算。
 
             5. 账本：可把账分成日常、旅游等多本，各自独立统计；账户余额是全局合计。所有主页面顶栏显示当前账本，点击即可切换或查看全局。
 
-            6. 批量与排序：账单页长按整行会进入多选，并可立即上下拖动同日账单；也可长按分类图标单独拖动。已选控制固定在顶部，滚到列表下方也能取消或全选。
+            6. 批量与排序：账单页长按整行进入多选，可只勾选部分或全选。改分类、改账户、改账本和删除都先暂存，点顶部「完成」才一次写入；点「取消」全部回退。同日拖动排序仍即时保存，也可长按分类图标单独拖动。
 
-            7. 预算：可设置全局月预算，也可为每个账本单独设置月预算。
+            7. 预算：可设置全局月预算，也可为每个账本单独设置月预算；首页会显示已用比例，超支会变橙色。
 
-            8. 数据备份：设置中的数据备份页支持明文/加密导出、导入、去重、同步历史和自动备份恢复。
+            8. 隐私与联网：
+               · 账本数据只存在本机数据库，不会自动上传到任何服务器。
+               · 应用冷启动会自动检查一次更新信息，只读取公开版本清单，不发送账本数据。
+               · AI 识别截图 / AI 解析表格只在你主动点击时联网，会把当次选择的图片或表格内容发送到你自己配置的 AI 服务商，费用由你承担；发送前都会弹窗确认。
+               · 检查更新与下载安装包也需要你主动操作（冷启动自动检查除外）。
+               · 绝不会在后台自动上传账本。
+               · 卸载应用或清除数据会删除账本，请定期导出备份。
 
-            9. 数据导入：设置中的数据导入支持微信账单、支付宝账单、通用 CSV/XLSX；导入前自动备份，可在确认页逐条勾选、编辑，疑似重复默认不勾选。
+            9. 账本：可以把账分成多本（如日常、旅游），各自独立统计；
+               账户余额是全局的，不按账本拆分。
+               首页顶部可切换账本，选「全局」可查看全部。
 
-            10. AI 识别截图：在设置中配置兼容 OpenAI 的服务商后，可从相册选图或拍照识别账单。上传前会再次确认，识别结果必须逐条核对、可编辑，默认不勾选。
+            10. 预算：可设全局月预算，也可给每个账本单独设月预算；
+                首页会显示已用比例，超支会变橙色。
 
-            11. AI 解析表格：普通导入无法识别表头时，可在确认预览后只上传表头和前 20 行，让 AI 识别列映射；完整文件不会上传。
+            11. 导入：在设置选择 CSV/Excel 文件后自动识别微信、支付宝或标准表格模板，符合模板会直接进入核对/导入；无法识别时弹窗询问是否使用 AI 分析，确认后只上传表头和前 20 行，并等待 AI 返回列映射。导入前会自动备份。
 
-            12. 应用更新：设置中的「检查更新」只在你主动点击时联网。发现新版本后需手动确认下载；安装前校验 HTTPS、SHA-256 和 APK 签名证书，任一失败都会删除文件并取消。首次安装需要在系统设置中临时允许本应用安装未知应用。
+            12. AI 识别截图：选择「AI 识别截图」后可相册选图或拍照。核对页可在账本下方统一选择账户并批量应用，换账本或换账户都会按目标账本重新查重；识别结果逐条可编辑，默认不勾选。
 
-            13. 隐私与联网：
-                · 账本数据只存本机，不会自动上传。
-                · 只有你主动点这些功能时才联网：
-                  检查更新 / AI 识别截图 / AI 解析表格
-                · AI 功能发送前都会弹窗确认，费用由你承担。
-                · 卸载或清除数据会删除账本，请定期导出备份。
+            13. 应用更新：默认更新源指向本项目 GitHub，可自行修改。冷启动自动检查一次；发现新版本会弹窗，用户确认后才下载。安装前校验 HTTPS、SHA-256 和 APK 签名证书；首次安装可能需要临时允许安装未知应用。
         """.trimIndent()
-
-        private const val ABOUT_TEXT = """小账本
-版本：6.0.0-dev6（versionCode 560）
-
-数据存储：本机 SQLite 数据库
-
-开源组件：AndroidX / Kotlin / Material
-开源许可：Apache-2.0"""
     }
 }

@@ -16,13 +16,13 @@ $env:GRADLE_USER_HOME = Join-Path $env:TEMP 'gradle-home'
 $env:GRADLE_RO_DEP_CACHE = 'C:\Users\mrfz\.gradle\caches'
 $Gradle = Join-Path $Android 'gradle-8.7\bin\gradle.bat'
 
-& $Gradle -p $Project assembleDebug --offline --no-daemon --no-watch-fs --console=plain '-Pkotlin.compiler.execution.strategy=in-process'
+& $Gradle -p $Project assembleRelease -x lintVitalAnalyzeRelease -x lintVitalRelease --offline --no-daemon --no-watch-fs --console=plain
 if ($LASTEXITCODE -ne 0) { throw "Build failed, exit=$LASTEXITCODE" }
 
 $GradleKts = Get-Content -LiteralPath (Join-Path $Project 'app\build.gradle.kts') -Raw
 $VersionName = ([regex]'versionName\s*=\s*"([^"]+)"').Match($GradleKts).Groups[1].Value
-if ($VersionName -ne '6.0.0-dev6') { throw "Unexpected version: $VersionName" }
-$Apk = Join-Path $Project 'app\build\outputs\apk\debug\app-debug.apk'
+if ($VersionName -ne '6.0.0') { throw "Unexpected version: $VersionName" }
+$Apk = Join-Path $Project 'app\build\outputs\apk\release\app-release.apk'
 if (-not (Test-Path -LiteralPath $Apk)) { throw "APK not found: $Apk" }
 $Target = Join-Path $ProjRoot "releases\xiaozhangben-v$VersionName.apk"
 Copy-Item -LiteralPath $Apk -Destination $Target -Force

@@ -98,8 +98,7 @@ class AddFragment : Fragment() {
         // 所以焦点进出金额框不做任何视图位置变动。
         // 分类仍需可达：靠 catGrid 自身可滚动 + 键盘弹出时压缩分类区高度（applyCategoryHeight）解决。
 
-        // 只拦截新增。编辑时 editTxId 已由 startEdit 设置，账本来源与原流水一致。
-        if (rejectGlobalNew()) return
+        // 只保留编辑态初始化；全局视图也允许新增，目标账本由页面内的账本选择决定。
         ensureSelections()
         render()
     }
@@ -109,14 +108,6 @@ class AddFragment : Fragment() {
         // 新建草稿与编辑态都只在用户重新点击「＋」时由 startNew() 决定是否复位。
         // 切走页面不得清空半填的新建内容，也不得在这里隐式修改编辑态。
         if (!hidden && isAdded) refresh()
-    }
-
-    /** 全局视图允许编辑已有流水，但不允许新增。 */
-    private fun rejectGlobalNew(): Boolean {
-        if (Ledger.currentBookId.isNotEmpty() || editTxId != null) return false
-        toast("请先切换到具体账本再记账")
-        (activity as? MainActivity)?.showHomeTab()
-        return true
     }
 
     /**
@@ -188,8 +179,7 @@ class AddFragment : Fragment() {
     fun refresh() {
         // 视图已销毁或尚未完成初始化时不刷新，避免 hide/show 回调碰到空 binding。
         if (_binding == null || !::catAdapter.isInitialized) return
-        // hide/show 复用时 onViewCreated 不会再次执行，显示前仍需检查全局新增。
-        if (!isHidden && rejectGlobalNew()) return
+        // hide/show 复用时 onViewCreated 不会再次执行；全局视图也同样允许新增。
         ensureSelections()
         render()
     }
@@ -226,7 +216,8 @@ class AddFragment : Fragment() {
     }
 
     /**
-     * 新建默认跟随当前账本，用户手动选过则保留；编辑默认原流水账本，允许改选。
+     * 新建默认跟随当前账本；全局视图没有具体账本时用默认账本。
+     * 用户手动选过则保留；编辑默认原流水账本，允许改选。
      * 任何情况下遇到已不存在的账本都回退到默认账本。
      */
     private fun resolveBookId(): String {
@@ -595,8 +586,6 @@ class AddFragment : Fragment() {
     }
 
     private fun save() {
-        // 防止 hide/show 或事务提交时序绕过页面入口检查；全局编辑不受影响。
-        if (rejectGlobalNew()) return
         val amount = parseYuanToCents(binding.amountInput.text?.toString().orEmpty())
         if (amount == null || amount <= 0) {
             toast("请输入正确的金额（最多两位小数）")

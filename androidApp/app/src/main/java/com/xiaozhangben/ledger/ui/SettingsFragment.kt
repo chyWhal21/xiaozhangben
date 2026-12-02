@@ -5,7 +5,6 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Toast
-import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.Fragment
 import com.xiaozhangben.ledger.data.Ledger
 import com.xiaozhangben.ledger.databinding.FragmentSettingsBinding
@@ -44,34 +43,17 @@ class SettingsFragment : Fragment() {
         binding.rowBudget.setOnClickListener {
             (activity as? MainActivity)?.openBudget()
         }
-        binding.rowImport.setOnClickListener { showImportSources() }
+        binding.rowImport.setOnClickListener {
+            (activity as? MainActivity)?.startBillImport()
+        }
         binding.rowAi.setOnClickListener {
             (activity as? MainActivity)?.openAiSettings()
-        }
-        binding.rowAiOcr.setOnClickListener {
-            (activity as? MainActivity)?.startAiOcr()
         }
         binding.rowUpdate.setOnClickListener {
             (activity as? MainActivity)?.openUpdatePage()
         }
 
         refresh()
-    }
-
-    private fun showImportSources() {
-        val labels = arrayOf(
-            "① 微信账单（CSV）",
-            "② 支付宝账单（CSV）",
-            "③ 通用表格（xlsx / csv）"
-        )
-        val hints = arrayOf("wechat", "alipay", "generic")
-        AlertDialog.Builder(requireContext())
-            .setTitle("导入账单")
-            .setItems(labels) { _, which ->
-                (activity as? MainActivity)?.startBillImport(hints[which])
-            }
-            .setNegativeButton("取消", null)
-            .show()
     }
 
     override fun onResume() {

@@ -19,6 +19,7 @@ import androidx.fragment.app.Fragment
 import com.xiaozhangben.ledger.R
 import com.xiaozhangben.ledger.data.Ledger
 import com.xiaozhangben.ledger.databinding.ActivityMainBinding
+import com.xiaozhangben.ledger.databinding.DialogAddActionBinding
 import com.xiaozhangben.ledger.util.AiConfig
 import com.xiaozhangben.ledger.util.AiConfigStore
 import com.xiaozhangben.ledger.util.AiImage
@@ -26,6 +27,7 @@ import com.xiaozhangben.ledger.util.AiOcrParser
 import com.xiaozhangben.ledger.util.AiService
 import com.xiaozhangben.ledger.util.AiTableFallback
 import com.xiaozhangben.ledger.util.AiTablePayload
+import com.xiaozhangben.ledger.util.AppVersion
 import com.xiaozhangben.ledger.util.Backup
 import com.xiaozhangben.ledger.util.BillImporter
 import com.xiaozhangben.ledger.util.ImportAccountRef
@@ -36,10 +38,13 @@ import com.xiaozhangben.ledger.util.SecretResult
 import com.xiaozhangben.ledger.util.SecureStore
 import com.xiaozhangben.ledger.util.TableParser
 import com.xiaozhangben.ledger.util.UpdateInstaller
+import com.xiaozhangben.ledger.util.UpdateManifest
+import com.xiaozhangben.ledger.util.UpdateManifestCodec
+import com.xiaozhangben.ledger.util.UpdateNet
+import com.xiaozhangben.ledger.util.UpdateSourceStore
 import com.xiaozhangben.ledger.util.backupFileName
 import com.xiaozhangben.ledger.util.fmtDateTime
 import com.xiaozhangben.ledger.util.nowIso
-import com.xiaozhangben.ledger.databinding.DialogAiTableConfirmBinding
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlinx.serialization.json.JsonElement
@@ -55,6 +60,10 @@ class MainActivity : AppCompatActivity() {
         const val REQ_IMPORT_BILLS = 1003
         const val REQ_AI_OCR_GALLERY = 1006
         const val REQ_AI_OCR_CAMERA = 1007
+
+        /** 每次进程冷启动只自动检查一次；Activity 重建不重复联网。 */
+        @Volatile
+        private var startupUpdateChecked = false
     }
 
     private data class AiAccess(val config: AiConfig, val key: String)
@@ -78,7 +87,6 @@ class MainActivity : AppCompatActivity() {
     private var inSubPage = false
     private var subPageTitle = ""
     private var subPageTag = ""
-    private var pendingBillImportHint = "generic"
     private val subPageBackCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
             requestCloseSubPage()
@@ -167,12 +175,7 @@ class MainActivity : AppCompatActivity() {
         binding.tabBills.setOnClickListener { selectTab(Tab.BILLS) }
         binding.tabStats.setOnClickListener { selectTab(Tab.STATS) }
         binding.fabAdd.setOnClickListener {
-            if (Ledger.currentBookId.isEmpty()) {
-                toast("请先切换到具体账本再记账")
-                return@setOnClickListener
-            }
-            selectTab(Tab.ADD)
-            addFragment.startNew()
+            showAddActionMenu()
         }
         binding.tabSettings.setOnClickListener { selectTab(Tab.SETTINGS) }
 
@@ -188,6 +191,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             selectTab(restoredTab)
         }
+        scheduleStartupUpdateCheck()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -236,7 +240,9 @@ class MainActivity : AppCompatActivity() {
         currentTab = Tab.SETTINGS
         showTab(target)
         updateBottomNav(Tab.SETTINGS)
-        binding.fabAdd.visibility = View.GONE
+        // 设置子页面仍保留全局加号；仅导入核对页隐藏，避免遮住底部“取消/确认导入”。
+        binding.fabAdd.visibility =
+            if (tag == "importPage") View.GONE else View.VISIBLE
         binding.toolbar.title = title
         binding.toolbar.contentDescription = null
         binding.toolbar.isClickable = false
@@ -422,6 +428,81 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /* ---------- 冷启动自动检查更新 ---------- */
+
+    private fun showAddActionMenu() {
+        if (inSubPage && subPageTag == "updatePage" && updateFragment.isTransferRunning()) {
+            toast("更新正在检查或下载，请稍候")
+            return
+        }
+        if (inSubPage && subPageTag == "importPage" && importFragment.isImportRunning()) {
+            toast("导入正在写入数据库，请稍候")
+            return
+        }
+        val dialog = com.google.android.material.bottomsheet.BottomSheetDialog(this)
+        val sheet = DialogAddActionBinding.inflate(layoutInflater)
+        dialog.setContentView(sheet.root)
+        sheet.actionManual.setOnClickListener {
+            dialog.dismiss()
+            selectTab(Tab.ADD)
+            addFragment.startNew()
+        }
+        sheet.actionAiOcr.setOnClickListener {
+            dialog.dismiss()
+            startAiOcr()
+        }
+        sheet.actionCancel.setOnClickListener { dialog.dismiss() }
+        dialog.show()
+    }
+
+    private fun scheduleStartupUpdateCheck() {
+        if (startupUpdateChecked) return
+        startupUpdateChecked = true
+        binding.root.postDelayed({
+            if (isFinishing || isDestroyed) return@postDelayed
+            val current = AppVersion.read(this)
+            val sourceUrl = UpdateSourceStore.load()
+            Thread {
+                try {
+                    val manifest = UpdateNet.fetch(sourceUrl)
+                    if (!UpdateManifestCodec.isNewer(manifest, current.versionCode)) return@Thread
+                    val size = runCatching { UpdateNet.headSize(manifest.downloadUrl) }.getOrNull()
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        showStartupUpdateDialog(manifest, size, current)
+                    }
+                } catch (_: Exception) {
+                    // 冷启动自动检查失败时静默；用户仍可打开“检查更新”查看具体错误。
+                }
+            }.start()
+        }, 800L)
+    }
+
+    private fun showStartupUpdateDialog(
+        manifest: UpdateManifest,
+        size: Long?,
+        current: com.xiaozhangben.ledger.util.InstalledAppVersion
+    ) {
+        val message = buildString {
+            append("新版本：").append(manifest.versionName)
+                .append("（versionCode ").append(manifest.versionCode).append("）\n")
+            append("当前版本：").append(current.versionName)
+                .append("（").append(current.versionCode).append("）\n")
+            append("安装包大小：").append(UpdateManifestCodec.formatBytes(size)).append("\n\n")
+            append("更新说明：\n")
+            append(manifest.notes.take(4000).ifBlank { "无" })
+        }
+        AlertDialog.Builder(this)
+            .setTitle("发现新版本 ${manifest.versionName}")
+            .setMessage(message)
+            .setNegativeButton("稍后", null)
+            .setPositiveButton("立即更新") { _, _ ->
+                openUpdatePage()
+                updateFragment.queueAutoDownload(manifest)
+            }
+            .show()
+    }
+
     fun toast(msg: String) {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
@@ -458,25 +539,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** 微信/支付宝/通用表格三条入口都进入同一套解析与确认页。 */
-    fun startBillImport(sourceHint: String) {
-        pendingBillImportHint = sourceHint
-        val mimeTypes = when (sourceHint) {
-            "wechat", "alipay" -> arrayOf(
-                "text/*",
-                "text/csv",
-                "text/comma-separated-values",
-                "application/csv",
-                "application/octet-stream"
-            )
-            else -> arrayOf(
-                "text/*",
-                "text/csv",
-                "text/comma-separated-values",
-                "application/csv",
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                "application/octet-stream"
-            )
-        }
+    /** 单一入口：自动判断微信/支付宝/标准/通用表格；无法识别时再提供 AI 列映射。 */
+    fun startBillImport() {
+        val mimeTypes = arrayOf(
+            "text/*",
+            "text/csv",
+            "text/comma-separated-values",
+            "application/csv",
+            "application/octet-stream",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.ms-excel"
+        )
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
@@ -728,7 +801,7 @@ class MainActivity : AppCompatActivity() {
                 val parsed = BillImporter.parse(
                     bytes = bytes,
                     fileName = fileName,
-                    sourceHint = pendingBillImportHint,
+                    sourceHint = "auto",
                     context = importContext
                 )
                 runOnUiThread {
@@ -759,32 +832,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun offerAiTableMapping(payload: AiTablePayload, fileName: String, error: String) {
         AlertDialog.Builder(this)
-            .setTitle("无法识别表格格式")
-            .setMessage("$error\n\n可使用 AI 根据表头和前 20 行识别列映射。只有你确认后才会上传这段预览。")
+            .setTitle("当前表格无法自动识别")
+            .setMessage(
+                "$error\n\n接下来将使用 AI 分析表格列映射。" +
+                    "只会把表头和前 20 行上传到你配置的 AI 服务商，不会上传完整文件；" +
+                    "确认后开始上传并等待分析结果，AI 费用由你自行承担。"
+            )
             .setNegativeButton("取消", null)
-            .setPositiveButton("AI 解析") { _, _ ->
+            .setPositiveButton("使用 AI 分析") { _, _ ->
                 val access = resolveAiAccess() ?: return@setPositiveButton
-                confirmAiTableUpload(payload, fileName, access)
-            }
-            .show()
-    }
-
-    private fun confirmAiTableUpload(
-        payload: AiTablePayload,
-        fileName: String,
-        access: AiAccess
-    ) {
-        val view = DialogAiTableConfirmBinding.inflate(layoutInflater)
-        view.tvAiTableIntro.text =
-            "将表格的表头和前 20 行上传至 ${access.config.providerName}，仅用于识别列映射。"
-        view.tvAiTablePreview.text = payload.previewText
-        view.tvAiTablePrivacy.text =
-            "表格内容可能包含金额、商户等账单信息；请确认你信任该服务商。AI 费用由你自行承担。"
-        AlertDialog.Builder(this)
-            .setTitle("确认上传表格预览")
-            .setView(view.root)
-            .setNegativeButton("取消", null)
-            .setPositiveButton("确认上传并解析") { _, _ ->
                 runAiTableMapping(payload, fileName, access)
             }
             .show()

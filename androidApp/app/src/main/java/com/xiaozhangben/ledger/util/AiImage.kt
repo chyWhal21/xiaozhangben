@@ -18,17 +18,18 @@ object AiImage {
     fun compressToJpegBase64(context: Context, uri: Uri): String {
         val resolver = context.contentResolver
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            ?: throw IllegalArgumentException("无法打开所选图片")
+        val boundsStream = resolver.openInputStream(uri)
+            ?: throw IllegalArgumentException("无法打开所选图片，请重新选择")
+        boundsStream.use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-            throw IllegalArgumentException("无法读取图片尺寸")
+            throw IllegalArgumentException("无法读取图片尺寸，请换一张 JPG/PNG 图片")
         }
         val options = BitmapFactory.Options().apply {
             inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, MAX_EDGE)
         }
         val decoded = resolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, options)
-        } ?: throw IllegalArgumentException("无法解码所选图片")
+        } ?: throw IllegalArgumentException("无法解码所选图片，请换一张 JPG/PNG 图片")
         val rotated = rotate(decoded, readOrientation(context, uri))
         val scaled = scaleDown(rotated, MAX_EDGE)
         if (scaled !== rotated) rotated.recycle()

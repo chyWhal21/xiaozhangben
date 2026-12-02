@@ -41,10 +41,16 @@ check("app:menu=" not in activity, "顶栏旧菜单已从主布局移除")
 home = (MAIN / "res" / "layout" / "fragment_home.xml").read_text(encoding="utf-8")
 check("btnBookSwitcher" not in home, "首页不再保留独立账本切换卡")
 settings = (MAIN / "res" / "layout" / "fragment_settings.xml").read_text(encoding="utf-8")
-for row in ("rowBooks", "rowAccounts", "rowBudget", "rowImport", "rowBackup", "rowAi", "rowAiOcr", "rowUpdate", "rowHelp", "rowAbout"):
+for row in ("rowBooks", "rowAccounts", "rowBudget", "rowImport", "rowBackup", "rowAi", "rowUpdate", "rowHelp", "rowAbout"):
     check(f"@+id/{row}" in settings, f"设置页包含 {row}")
+add_layout = (MAIN / "res" / "layout" / "dialog_add_action.xml").read_text(encoding="utf-8")
+check("@+id/actionManual" in add_layout and "@+id/actionAiOcr" in add_layout,
+      "加号气泡菜单包含手动填写与 AI 识别截图")
 accounts = (MAIN / "res" / "layout" / "fragment_accounts.xml").read_text(encoding="utf-8")
 check("tvBalanceHint" in accounts, "账户页包含全局余额提示条")
+bills_layout = (MAIN / "res" / "layout" / "fragment_bills.xml").read_text(encoding="utf-8")
+check("@+id/btnSelectionDone" in bills_layout and 'android:text="完成"' in bills_layout,
+      "账单多选顶栏提供完成按钮")
 
 manifest = (MAIN / "AndroidManifest.xml").read_text(encoding="utf-8")
 check("android.permission.INTERNET" in manifest, "已保留 INTERNET 权限")
@@ -75,8 +81,8 @@ if start_edit:
     check(body.find("addFragment.startEdit(txId)") >= 0 and
           body.find("addFragment.startEdit(txId)") < body.find("selectTab(Tab.ADD)"),
           "先设置编辑 ID 再显示记账页，避免全局编辑被新增拦截")
-check('currentBookId.isEmpty()' in main_activity and '请先切换到具体账本再记账' in main_activity,
-      "FAB 全局新增拦截已接线")
+check('请先切换到具体账本再记账' not in main_activity,
+      "全局视图新增不再被旧拦截")
 check("settingsFragment.refresh()" in main_activity and ".hide(settingsFragment)" in main_activity,
       "设置 Fragment 已纳入刷新和 hide/show")
 
@@ -91,8 +97,10 @@ check("binding.toolbar.setOnClickListener" in main_activity and
 bills_kt = (java / "ui" / "BillsFragment.kt").read_text(encoding="utf-8")
 check("return Ledger.visibleTransactions" in bills_kt, "账单筛选数据源限定当前账本")
 add_kt = (java / "ui" / "AddFragment.kt").read_text(encoding="utf-8")
-check("Ledger.currentBookId.isNotEmpty() || editTxId != null" in add_kt,
-      "记账页仅拦截全局新增，不拦截全局编辑")
+check("rejectGlobalNew" not in add_kt and
+      "picked ?: current ?: Ledger.defaultBook()?.id.orEmpty()" in add_kt and
+      "Ledger.currentBookId =" not in add_kt,
+      "全局视图新增使用默认账本且不修改全局账本")
 check("editTxId, bookId)" in add_kt and "selectedBookId = t.ledgerId" in add_kt,
       "新增/编辑保存账本归属且编辑从原流水初始化")
 check("toDoubleOrNull" not in add_kt and "parseYuanToCents" in add_kt,

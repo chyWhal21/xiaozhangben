@@ -210,16 +210,24 @@ class StatsFragment : Fragment() {
         // 账本、日期或统计数据刷新后，旧弹窗不再代表当前筛选条件，直接关闭避免展示陈旧数据。
         dismissCategoryDialog()
         updateSeg()
-        renderCurrentBudget()
         when (mode) {
-            "day" -> renderDay()
-            "month" -> renderMonth()
-            "year" -> renderYear()
+            "day" -> {
+                binding.budgetCard.visibility = View.GONE
+                renderDay()
+            }
+            "month" -> {
+                renderSelectedBudget()
+                renderMonth()
+            }
+            "year" -> {
+                binding.budgetCard.visibility = View.GONE
+                renderYear()
+            }
         }
     }
 
-    /** 始终显示系统当前月的预算，与上方日 / 月 / 年浏览范围无关。 */
-    private fun renderCurrentBudget() {
+    /** 月视图预算跟随浏览年月；日/年视图不显示预算。 */
+    private fun renderSelectedBudget() {
         renderBudgetCard(
             card = binding.budgetCard,
             titleView = binding.tvBudgetTitle,
@@ -230,7 +238,9 @@ class StatsFragment : Fragment() {
             remainingView = binding.tvBudgetRemaining,
             progressTrack = binding.budgetProgressTrack,
             progressFill = binding.budgetProgressFill,
-            showSystemMonth = true
+            showSystemMonth = true,
+            year = y,
+            month = m
         )
     }
 

@@ -54,6 +54,7 @@ object BillImportSession {
 
     /** 旋转后仍需保留的用户选择；源行号在单次解析内唯一。 */
     var selectedBookId: String = ""
+    var selectedAccountId: String = ""
     var selectedSourceRows: MutableSet<Int>? = null
 
     fun set(value: ImportResult) {
@@ -62,6 +63,7 @@ object BillImportSession {
         commitState = BillImportCommitState.IDLE
         lastImportedCount = 0
         selectedBookId = ""
+        selectedAccountId = ""
         selectedSourceRows = null
     }
 
@@ -97,6 +99,7 @@ object BillImportSession {
         commitState = BillImportCommitState.IDLE
         lastImportedCount = 0
         selectedBookId = ""
+        selectedAccountId = ""
         selectedSourceRows = null
     }
 }
@@ -119,6 +122,7 @@ class ImportPreviewFragment : Fragment() {
     private var contextForImport: ImportContext? = null
     private lateinit var adapter: ImportCandidateAdapter
     private var selectedBookId = ""
+    private var selectedAccountId = ""
     private var importing = false
     private var importDone = false
     private var loadedRevision = -1L
@@ -168,6 +172,7 @@ class ImportPreviewFragment : Fragment() {
         binding.importCandidateList.layoutManager = LinearLayoutManager(requireContext())
         binding.importCandidateList.adapter = adapter
         binding.importBookRow.setOnClickListener { showBookPicker() }
+        binding.importAccountRow.setOnClickListener { showAccountPicker() }
         binding.btnImportCancel.setOnClickListener {
             if (!importing) (activity as? MainActivity)?.closeImportPage()
         }
@@ -250,6 +255,23 @@ class ImportPreviewFragment : Fragment() {
             ?: Ledger.defaultBook()?.id
             ?: Ledger.books.firstOrNull()?.id.orEmpty()
         BillImportSession.selectedBookId = selectedBookId
+        if (loaded.format == ImportFormatKind.AI_OCR) {
+            val ctx = contextForImport!!
+            val savedAccount = BillImportSession.selectedAccountId
+            selectedAccountId = savedAccount.takeIf { id ->
+                ctx.accounts.any { it.id == id }
+            } ?: items.firstOrNull()?.candidate?.accountId?.takeIf { id ->
+                ctx.accounts.any { it.id == id }
+            } ?: ctx.defaultAccountId.takeIf { id ->
+                ctx.accounts.any { it.id == id }
+            } ?: ctx.accounts.firstOrNull()?.id.orEmpty()
+            BillImportSession.selectedAccountId = selectedAccountId
+            applyAccountToAllRows(selectedAccountId)
+            reevaluateAiDuplicates()
+        } else {
+            selectedAccountId = ""
+            BillImportSession.selectedAccountId = ""
+        }
         importing = BillImportSession.isRunning()
         importDone = BillImportSession.isDone()
         expiredHandled = false
@@ -280,6 +302,59 @@ class ImportPreviewFragment : Fragment() {
         )
     }
 
+    private fun isAiOcr(): Boolean = result?.format == ImportFormatKind.AI_OCR
+
+    /** 一张截图默认只有一个账户：页面级账户覆盖所有识别行。 */
+    private fun applyAccountToAllRows(accountId: String) {
+        val account = Ledger.accountById(accountId) ?: return
+        selectedAccountId = account.id
+        BillImportSession.selectedAccountId = account.id
+        for (item in items) {
+            item.candidate = item.candidate.copy(
+                accountId = account.id,
+                accountName = account.name
+            )
+        }
+    }
+
+    private fun duplicateKeysForBook(bookId: String): Set<String> =
+        Ledger.transactions.asSequence()
+            .filter { it.ledgerId == bookId }
+            .map {
+                BillImporter.duplicateKey(
+                    it.date, it.amount, it.kind, it.fromAccountId, it.toAccountId, it.note
+                )
+            }
+            .toSet()
+
+    private fun candidateDuplicateKey(candidate: ImportCandidate): String =
+        BillImporter.duplicateKey(
+            candidate.date,
+            candidate.amount,
+            candidate.kind,
+            candidate.accountId,
+            "",
+            candidate.note
+        )
+
+    /** 换账本/换账户后按目标账本重新查重，并把新重复项取消勾选。 */
+    private fun reevaluateAiDuplicates() {
+        if (!isAiOcr()) return
+        val keys = duplicateKeysForBook(selectedBookId)
+        val chosen = BillImportSession.selectedSourceRows ?: mutableSetOf()
+        for (item in items) {
+            val duplicate = candidateDuplicateKey(item.candidate) in keys
+            item.candidate = item.candidate.copy(suspectedDuplicate = duplicate)
+            if (duplicate && item.selected) {
+                item.selected = false
+                chosen -= item.candidate.sourceRow
+            }
+        }
+        BillImportSession.selectedSourceRows = chosen
+    }
+
+    private fun aiDuplicateCount(): Int = items.count { it.candidate.suspectedDuplicate }
+
     private fun refreshUi() {
         val r = result ?: return
         val duplicates = items.count { it.candidate.suspectedDuplicate }
@@ -298,14 +373,24 @@ class ImportPreviewFragment : Fragment() {
             }
         }
         binding.importSummaryText.text = summary
-        binding.importWarningsText.text = r.warnings.joinToString("\n")
+        val ai = isAiOcr()
+        val warnings = r.warnings.filterNot {
+            ai && (it.contains("默认账户") || it.contains("账户名已按本地账户匹配"))
+        }.toMutableList()
+        if (ai) warnings += "账户统一使用上方所选账户，可在明细中单独修改"
+        binding.importWarningsText.text = warnings.joinToString("\n")
         binding.importWarningsText.visibility =
-            if (r.warnings.isEmpty()) View.GONE else View.VISIBLE
+            if (warnings.isEmpty()) View.GONE else View.VISIBLE
 
         val busy = importing || importDone
         val book = Ledger.bookById(selectedBookId)
         binding.importBookValue.text = book?.name ?: "暂无可用账本"
         binding.importBookRow.isEnabled = Ledger.books.isNotEmpty() && !busy
+        binding.importAccountRow.visibility = if (ai) View.VISIBLE else View.GONE
+        binding.importAccountValue.text =
+            Ledger.accountById(selectedAccountId)?.name ?: "未选择"
+        binding.importAccountRow.isEnabled =
+            ai && Ledger.accounts.isNotEmpty() && !busy
 
         binding.importCandidateList.visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
         binding.importEmptyText.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
@@ -417,9 +502,15 @@ class ImportPreviewFragment : Fragment() {
                     return@setOnClickListener
                 }
                 val note = b.editCandidateNote.text?.toString()?.trim().orEmpty()
-                val duplicate = BillImporter.duplicateKey(
-                    date, cents, kind, account.id, "", note
-                ) in ctx.existingDuplicateKeys
+                val duplicate = if (isAiOcr()) {
+                    BillImporter.duplicateKey(
+                        date, cents, kind, account.id, "", note
+                    ) in duplicateKeysForBook(selectedBookId)
+                } else {
+                    BillImporter.duplicateKey(
+                        date, cents, kind, account.id, "", note
+                    ) in ctx.existingDuplicateKeys
+                }
                 item.candidate = current.copy(
                     date = date,
                     kind = kind,
@@ -457,7 +548,33 @@ class ImportPreviewFragment : Fragment() {
                 selectedBookId = books[which].id
                 BillImportSession.selectedBookId = selectedBookId
                 dialog.dismiss()
+                if (isAiOcr()) {
+                    reevaluateAiDuplicates()
+                    toast("已切换账本，重新检测到 ${aiDuplicateCount()} 笔疑似重复")
+                }
                 refreshUi()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showAccountPicker() {
+        if (importing || importDone || !isAiOcr()) return
+        val accounts = Ledger.accounts
+        if (accounts.isEmpty()) {
+            toast("没有可用账户")
+            return
+        }
+        val checked = accounts.indexOfFirst { it.id == selectedAccountId }.coerceAtLeast(0)
+        AlertDialog.Builder(requireContext())
+            .setTitle("选择统一账户")
+            .setSingleChoiceItems(accounts.map { it.name }.toTypedArray(), checked) { dialog, which ->
+                val account = accounts[which]
+                applyAccountToAllRows(account.id)
+                reevaluateAiDuplicates()
+                dialog.dismiss()
+                refreshUi()
+                toast("已统一切换账户，重新检测到 ${aiDuplicateCount()} 笔疑似重复")
             }
             .setNegativeButton("取消", null)
             .show()

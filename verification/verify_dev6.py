@@ -39,7 +39,7 @@ check('"budget:$bookId:%d-%02d"' in ledger, "预算 key 使用全局空段与账
 
 bills = (JAVA / "ui" / "BillsFragment.kt").read_text(encoding="utf-8")
 for token in ("selectedIds", "ItemTouchHelper", "notifyItemMoved", "reorderTransactions",
-              "batchSetCategory", "batchSetAccount", "batchDelete", "Int.MAX_VALUE"):
+              "commitSelection", "applyTransactionEdits", "Int.MAX_VALUE"):
     check(token in bills, f"账单批量/拖动接线 {token}")
 check("canUseDrag" in bills and "filters == Filters()" in bills,
       "搜索或筛选时禁止部分集合拖动")
@@ -72,6 +72,17 @@ stats = (JAVA / "ui" / "StatsFragment.kt").read_text(encoding="utf-8")
 check("currentBudgetView" in home and "barPercent" in home, "首页预算使用夹紧进度")
 check("renderBudgetCard" in stats and "currentBudgetView" in home and "barPercent" in home,
       "统计复用首页预算渲染与夹紧进度")
+check("private fun renderSelectedBudget" in stats and
+      "renderSelectedBudget()" in stats and
+      "year = y" in stats and "month = m" in stats and
+      "showSystemMonth = true" in stats,
+      "统计页预算跟随当前浏览月份")
+check(stats.count("binding.budgetCard.visibility = View.GONE") >= 2 and
+      '"day" ->' in stats and '"year" ->' in stats and
+      '月预算 · ${currentYear}年${currentMonth}月' in home,
+      "统计日/年视图隐藏预算卡，月视图显示浏览年月")
+check("renderCurrentBudget" not in stats,
+      "统计页不再固定渲染系统当前月预算")
 
 gradle = (APP / "build.gradle.kts").read_text(encoding="utf-8")
 check('versionCode = 560' in gradle and 'versionName = "6.0.0-dev6"' in gradle,
@@ -171,6 +182,13 @@ add_page = (JAVA / "ui" / "AddFragment.kt").read_text(encoding="utf-8")
 main_activity = (JAVA / "ui" / "MainActivity.kt").read_text(encoding="utf-8")
 check("fun startNew()" in add_page and "editTxId = null" in add_page and "resetForm()" in add_page,
       "新增 startNew 可把编辑态复位为新建态")
+check("rejectGlobalNew" not in add_page and
+      "picked ?: current ?: Ledger.defaultBook()?.id.orEmpty()" in add_page and
+      "Ledger.currentBookId =" not in add_page,
+      "全局视图可新增，默认账本仅用于表单且不改全局状态")
+check("Ledger.saveTransaction(formKind, amount, selectedCategoryId, fromAccId, \"\", formDate, note, editTxId, bookId)"
+      in add_page,
+      "全局视图新增流水显式写入表单所选账本")
 check("if (editTxId != null && _binding != null) resetForm()" not in add_page,
       "onHiddenChanged 不重置编辑态或新建草稿")
 check("private var userPickedFromAcc = false" in add_page and
@@ -189,13 +207,18 @@ check("if (fromAccId !in ids) fromAccId = defId" in add_page and
       "编辑态只在原账户被删除时回退默认账户")
 check('binding.btnSave.text = if (editTxId != null) "保存修改" else "记一笔"' in add_page,
       "保存按钮文案仍跟随新建/编辑模式")
-fab = re.search(r"binding\.fabAdd\.setOnClickListener \{(?P<body>.*?)\n        \}",
-                main_activity, re.S)
-check(fab is not None and "selectTab(Tab.ADD)" in fab.group("body") and
-      "addFragment.startNew()" in fab.group("body") and
-      fab.group("body").index("selectTab(Tab.ADD)") <
-      fab.group("body").index("addFragment.startNew()"),
-      "底部加号先显示记账页再执行 startNew")
+check('binding.fabAdd.setOnClickListener {' in main_activity and
+      'showAddActionMenu()' in main_activity and
+      'private fun showAddActionMenu()' in main_activity and
+      'sheet.actionManual.setOnClickListener' in main_activity and
+      'sheet.actionAiOcr.setOnClickListener' in main_activity and
+      'selectTab(Tab.ADD)' in main_activity and
+      'addFragment.startNew()' in main_activity and
+      'startAiOcr()' in main_activity,
+      "底部加号弹出“手动填写 / AI 识别截图”菜单")
+check('if (tag == "importPage") View.GONE else View.VISIBLE' in main_activity and
+      'binding.fabAdd.visibility =\n            if (tag == "importPage")' in main_activity,
+      "设置子页面保留加号，导入核对页隐藏")
 check("onSaveInstanceState" not in add_page,
       "编辑态不写入保存实例，进程重建不会残留编辑事务")
 check("userPickedBook" in add_page and
@@ -391,9 +414,11 @@ check("androidx.core.content.FileProvider" in manifest and "@xml/file_paths" in 
       "拍照与更新共用 FileProvider")
 settings = (JAVA / "ui" / "SettingsFragment.kt").read_text(encoding="utf-8")
 settings_layout = (MAIN / "res" / "layout" / "fragment_settings.xml").read_text(encoding="utf-8")
-check("@+id/rowAiOcr" in settings_layout and
-      "binding.rowAiOcr.setOnClickListener" in settings and "startAiOcr()" in settings,
-      "设置页提供 AI 识别截图入口")
+check("@+id/rowAiOcr" not in settings_layout and
+      "binding.rowAiOcr" not in settings and
+      "@+id/actionManual" in (MAIN / "res" / "layout" / "dialog_add_action.xml").read_text(encoding="utf-8") and
+      "@+id/actionAiOcr" in (MAIN / "res" / "layout" / "dialog_add_action.xml").read_text(encoding="utf-8"),
+      "AI 识别截图入口已从设置移到加号气泡菜单")
 check("openAiSettings()" in settings and "@+id/rowAi" in settings_layout,
       "设置页 AI 接口设置入口已接线")
 main_activity = (JAVA / "ui" / "MainActivity.kt").read_text(encoding="utf-8")
@@ -426,13 +451,18 @@ check("DataPayload(Ledger.accounts, Ledger.categories, Ledger.transactions, Ledg
       "ai_api_key_enc" not in backup,
       "备份只导出账本数据，不含 ai_api_key_enc")
 help_text = (JAVA / "ui" / "InfoPageFragment.kt").read_text(encoding="utf-8")
-check("只有你主动点这些功能时才联网" in help_text and
+check("每次冷启动会用已保存的更新源自动检查一次" in help_text and
+      "冷启动自动检查更新" in help_text and
       "AI 功能发送前都会弹窗确认" in help_text and
       "卸载或清除数据会删除账本" in help_text,
-      "帮助页隐私说明已更新为真实联网行为")
+      "帮助页隐私说明已更新为冷启动自动检查的真实联网行为")
 
 # OCR 与 AI 表格。
 ai_image = (JAVA / "util" / "AiImage.kt").read_text(encoding="utf-8")
+check("val boundsStream = resolver.openInputStream(uri)" in ai_image and
+      "boundsStream.use { BitmapFactory.decodeStream(it, null, bounds) }" in ai_image and
+      "resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }" not in ai_image,
+      "OCR 预览解码不再把 inJustDecodeBounds 的 null 当打开失败")
 check("MAX_EDGE = 1536" in ai_image and "JPEG_QUALITY = 85" in ai_image and
       "Base64.NO_WRAP" in ai_image, "截图压缩为最长边 1536、JPEG 85 后 Base64")
 check("ACTION_IMAGE_CAPTURE" in main_activity and "ACTION_OPEN_DOCUMENT" in main_activity and
@@ -451,8 +481,25 @@ check("selectedSourceRows" in import_ui and
       "loaded.format == ImportFormatKind.AI_OCR" in import_ui,
       "AI OCR 结果默认不勾选，重复项同样不勾")
 check("importCandidateEdit" in
-      (MAIN / "res" / "layout" / "item_import_candidate.xml").read_text(encoding="utf-8"),
-      "AI 核对记录提供逐条编辑入口")
+      (MAIN / "res" / "layout" / "item_import_candidate.xml").read_text(encoding="utf-8") and
+      "importAccountRow" in (MAIN / "res" / "layout" / "fragment_import_preview.xml").read_text(encoding="utf-8") and
+      "importAccountValue" in (MAIN / "res" / "layout" / "fragment_import_preview.xml").read_text(encoding="utf-8"),
+      "AI 核对页账本下方提供统一账户并保留逐条编辑")
+check("binding.importAccountRow.setOnClickListener { showAccountPicker() }" in import_ui and
+      'setTitle("选择统一账户")' in import_ui,
+      "统一账户选择器已接线")
+check("private fun applyAccountToAllRows" in import_ui and
+      "private fun reevaluateAiDuplicates" in import_ui and
+      "duplicateKeysForBook" in import_ui and
+      "candidateDuplicateKey" in import_ui,
+      "AI 核对页统一账户并支持按账本重新查重")
+check("reevaluateAiDuplicates()" in import_ui and
+      "已切换账本，重新检测到" in import_ui and
+      "已统一切换账户，重新检测到" in import_ui,
+      "换账本/换账户都会重新检测重复")
+check("var selectedAccountId: String = \"\"" in import_ui and
+      "BillImportSession.selectedAccountId" in import_ui,
+      "统一账户选择可在核对会话中保留")
 check("@+id/btnImportSelectAll" in
       (MAIN / "res" / "layout" / "fragment_import_preview.xml").read_text(encoding="utf-8") and
       "items.forEach { it.selected = true }" in import_ui and
@@ -500,8 +547,11 @@ check('startsWith("https://", ignoreCase = true)' in update_codec and
 check('fun isNewer' in update_codec and 'manifest.versionCode > currentVersionCode' in update_codec,
       "versionCode 只有严格大于当前版本才提示更新")
 check('const val KEY = "update_url"' in update_store and
-      'Ledger.putSetting(KEY, value)' in update_store,
-      "更新源地址存 settings 的 update_url 并可配置")
+      'Ledger.putSetting(KEY, value)' in update_store and
+      'const val DEFAULT_UPDATE_URL' in update_store and
+      'chyWhal21/xiaozhangben/main/update.json' in update_store and
+      '?: DEFAULT_UPDATE_URL' in update_store,
+      "更新源地址存 settings 的 update_url，默认填好 GitHub 且用户可改")
 check('android.permission.REQUEST_INSTALL_PACKAGES' in manifest,
       "Manifest 声明安装包权限")
 check('androidx.core.content.FileProvider' in manifest and manifest.count('androidx.core.content.FileProvider') == 1,
@@ -549,6 +599,13 @@ check('UpdateInstaller.cleanStartupCache(applicationContext)' in main_activity_t
       "进程启动时清理残留更新临时文件")
 check('binding.rowUpdate.setOnClickListener' in settings_kt and 'openUpdatePage()' in settings_kt,
       "设置页检查更新入口打开更新页")
+check('scheduleStartupUpdateCheck()' in main_activity_text and
+      'private var startupUpdateChecked = false' in main_activity_text and
+      '@Volatile' in main_activity_text and
+      'UpdateNet.fetch(sourceUrl)' in main_activity_text and
+      'setPositiveButton("立即更新")' in main_activity_text and
+      'queueAutoDownload(manifest)' in main_activity_text,
+      "进程冷启动自动检查一次，发现新版本弹窗并可立即更新")
 check('updateFragment = UpdateFragment()' in main_activity_text and
       '"updatePage" -> updateFragment' in main_activity_text,
       "更新页注册到统一子页面与恢复路径")
@@ -579,11 +636,15 @@ check('无法连接更新服务器（域名解析失败），请检查网络后�
 check('showInstallPermissionGuide' in update_ui and
       '一次性安全设置' in update_ui and '安装已下载的更新' in update_ui,
       "安装未知应用权限有清晰一次性设置说明")
-check('UpdateNet.fetch' not in main_activity_text and
-      'UpdateNet.fetch' not in settings_kt,
-      "启动、设置页浏览和页面恢复均不自动请求更新")
-check('onViewCreated' in update_ui and 'checkForUpdates()' in update_ui,
-      "更新请求仅由用户点击检查按钮触发")
+check('queueAutoDownload' in update_ui and 'pendingAutoDownload' in update_ui and
+      'tryStartPendingAutoDownload' in update_ui and
+      '应用冷启动时会自动检查一次更新信息' in update_layout,
+      "自动检查的新版本可在进入更新页后直接开始下载")
+check('UpdateNet.fetch' not in settings_kt,
+      "设置页本身不发起网络请求")
+check('onViewCreated' in update_ui and 'checkForUpdates()' in update_ui and
+      'binding.btnUpdateCheck.setOnClickListener' in update_ui,
+      "手动更新请求由检查按钮触发")
 deps = re.search(r"dependencies\s*\{(.*?)\}", gradle, re.S)
 assert deps, "无法读取 dependencies"
 implementation_lines = [line for line in deps.group(1).splitlines() if 'implementation(' in line]
@@ -599,6 +660,39 @@ check(type(template_data.get("versionCode")) is int and
       all(isinstance(template_data.get(key), str)
           for key in ("versionName", "downloadUrl", "sha256", "notes")),
       "update.json 模板字段类型正确")
+
+# 多选批量“暂存—完成/取消”和冷启动自动检查。
+bills_layout = (MAIN / "res" / "layout" / "fragment_bills.xml").read_text(encoding="utf-8")
+check("@+id/btnSelectionDone" in bills_layout and
+      'binding.btnSelectionDone.setOnClickListener { commitSelection() }' in bills,
+      "多选顶栏提供“完成”按钮")
+check('draftTransactions' in bills and 'draftDeletedIds' in bills and
+      'draftReorderedDates' in bills and '已暂存' in bills,
+      "多选操作只进入内存暂存并提示未保存")
+check('private fun commitSelection' in bills and
+      'Ledger.applyTransactionEdits(patches, deleted, orderByDate)' in bills and
+      '点「完成」' in bills,
+      "“完成”统一提交修改/删除/排序")
+check('Ledger.batchSetCategory' not in bills and
+      'Ledger.batchSetAccount' not in bills and
+      'Ledger.batchDelete' not in bills and
+      'Ledger.moveTransactionsToBook' not in bills and
+      'private fun runBatch' not in bills,
+      "多选操作不再点按钮即写数据库")
+check('fun applyTransactionEdits' in ledger and
+      'val changed = transaction {' in ledger and
+      'orderByDate' in ledger and
+      'db.delete("transactions", "id=?", arrayOf(id))' in ledger and
+      'put("sort", index + 1)' in ledger,
+      "数据层单事务提交修改、删除和同日排序")
+check('fun setDraftState' in bills and
+      'pendingDeleted = draftDeletedIds.contains(item.tx.id)' in bills and
+      '待删除' in (JAVA / "ui" / "HomeFragment.kt").read_text(encoding="utf-8"),
+      "暂存删除的账单在列表中标记为待删除")
+check('scheduleStartupUpdateCheck()' in main_activity_text and
+      'startupUpdateChecked' in main_activity_text and
+      'UpdateNet.fetch(sourceUrl)' in main_activity_text,
+      "冷启动自动检查更新一次")
 
 # SQLite 等价：第二条插入失败时第一条也必须回滚。
 db.commit()

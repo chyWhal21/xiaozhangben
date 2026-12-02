@@ -183,7 +183,7 @@
             android:layout_marginTop="12dp"
             android:background="@drawable/bg_card"
             android:padding="14dp"
-            android:text="隐私说明：API Key 只在本机使用，由 Android Keystore 生成的不可导出密钥加密后保存，不会进入备份导出。只有你主动点击测试连接、AI 识别截图或 AI 解析表格时才会联网；请求只发送当次截图或表格表头/前 20 行，费用由你自行承担。"
+            android:text="隐私说明：API Key 只在本机使用，由 Android Keystore 生成的不可导出密钥加密后保存，不会进入备份导出。AI 相关联网仅在你主动点击测试连接、AI 识别截图或 AI 解析表格时发生；请求只发送当次截图或表格表头/前 20 行，费用由你自行承担。应用冷启动会另行检查一次更新信息，不发送账本数据。"
             android:textColor="@color/muted"
             android:textSize="12sp" />
     </LinearLayout>
