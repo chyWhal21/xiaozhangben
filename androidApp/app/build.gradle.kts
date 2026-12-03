@@ -41,8 +41,8 @@ android {
         applicationId = "com.xiaozhangben.ledger"
         minSdk = 24
         targetSdk = 34
-        versionCode = 600
-        versionName = "6.0.0"
+        versionCode = 601
+        versionName = "6.0.1"
     }
 
     buildTypes {

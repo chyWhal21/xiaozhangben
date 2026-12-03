@@ -21,11 +21,13 @@ import com.xiaozhangben.ledger.data.Transaction
 import com.xiaozhangben.ledger.databinding.DialogEditImportCandidateBinding
 import com.xiaozhangben.ledger.databinding.FragmentImportPreviewBinding
 import com.xiaozhangben.ledger.databinding.ItemImportCandidateBinding
+import com.xiaozhangben.ledger.util.AiImportDuplicateScanner
 import com.xiaozhangben.ledger.util.BillImporter
 import com.xiaozhangben.ledger.util.ImportAccountRef
 import com.xiaozhangben.ledger.util.ImportCandidate
 import com.xiaozhangben.ledger.util.ImportCategoryRef
 import com.xiaozhangben.ledger.util.ImportContext
+import com.xiaozhangben.ledger.util.ImportExistingTransaction
 import com.xiaozhangben.ledger.util.ImportFailure
 import com.xiaozhangben.ledger.util.ImportFailureKind
 import com.xiaozhangben.ledger.util.ImportFormatKind
@@ -236,17 +238,10 @@ class ImportPreviewFragment : Fragment() {
         items.clear()
         failures.clear()
         pending.clear()
-        val chosen = BillImportSession.selectedSourceRows ?: if (
-            loaded.format == ImportFormatKind.AI_OCR ||
-            loaded.format == ImportFormatKind.AI_TABLE
-        ) {
-            mutableSetOf()
-        } else {
-            loaded.candidates
-                .filterNot { it.suspectedDuplicate }
-                .mapTo(mutableSetOf()) { it.sourceRow }
-        }.also { BillImportSession.selectedSourceRows = it }
-        items += loaded.candidates.map { PreviewItem(it, it.sourceRow in chosen) }
+        val savedSelection = BillImportSession.selectedSourceRows
+        items += loaded.candidates.map {
+            PreviewItem(it, savedSelection?.contains(it.sourceRow) ?: false)
+        }
         failures += loaded.failures
         pending += loaded.pendingDirections
         contextForImport = buildContext()
@@ -267,10 +262,24 @@ class ImportPreviewFragment : Fragment() {
             } ?: ctx.accounts.firstOrNull()?.id.orEmpty()
             BillImportSession.selectedAccountId = selectedAccountId
             applyAccountToAllRows(selectedAccountId)
-            reevaluateAiDuplicates()
         } else {
             selectedAccountId = ""
             BillImportSession.selectedAccountId = ""
+        }
+        if (isAiImport()) {
+            // 先按“同账户 + 金额/多笔合计”重新查重，再决定默认勾选。
+            reevaluateAiDuplicates()
+            val chosen = savedSelection ?: items
+                .filterNot { it.candidate.suspectedDuplicate }
+                .mapTo(mutableSetOf()) { it.candidate.sourceRow }
+                .also { BillImportSession.selectedSourceRows = it }
+            items.forEach { it.selected = it.candidate.sourceRow in chosen }
+        } else {
+            val chosen = savedSelection ?: loaded.candidates
+                .filterNot { it.suspectedDuplicate }
+                .mapTo(mutableSetOf()) { it.sourceRow }
+                .also { BillImportSession.selectedSourceRows = it }
+            items.forEach { it.selected = it.candidate.sourceRow in chosen }
         }
         importing = BillImportSession.isRunning()
         importDone = BillImportSession.isDone()
@@ -304,6 +313,9 @@ class ImportPreviewFragment : Fragment() {
 
     private fun isAiOcr(): Boolean = result?.format == ImportFormatKind.AI_OCR
 
+    private fun isAiImport(): Boolean =
+        result?.format == ImportFormatKind.AI_OCR || result?.format == ImportFormatKind.AI_TABLE
+
     /** 一张截图默认只有一个账户：页面级账户覆盖所有识别行。 */
     private fun applyAccountToAllRows(accountId: String) {
         val account = Ledger.accountById(accountId) ?: return
@@ -317,40 +329,46 @@ class ImportPreviewFragment : Fragment() {
         }
     }
 
-    private fun duplicateKeysForBook(bookId: String): Set<String> =
+    private fun existingTransactionsForBook(bookId: String): List<ImportExistingTransaction> =
         Ledger.transactions.asSequence()
-            .filter { it.ledgerId == bookId }
+            .filter {
+                it.ledgerId == bookId && (it.kind == "expense" || it.kind == "income")
+            }
             .map {
-                BillImporter.duplicateKey(
-                    it.date, it.amount, it.kind, it.fromAccountId, it.toAccountId, it.note
+                ImportExistingTransaction(
+                    date = it.date,
+                    amount = it.amount,
+                    kind = it.kind,
+                    accountId = it.fromAccountId
                 )
             }
-            .toSet()
+            .toList()
 
-    private fun candidateDuplicateKey(candidate: ImportCandidate): String =
-        BillImporter.duplicateKey(
-            candidate.date,
-            candidate.amount,
-            candidate.kind,
-            candidate.accountId,
-            "",
-            candidate.note
-        )
-
-    /** 换账本/换账户后按目标账本重新查重，并把新重复项取消勾选。 */
+    /**
+     * 换账本/换账户后按目标账本重新查重。
+     * 只比较账户、收支类型和金额（含近期多笔合计），备注与同一天都不再要求。
+     */
     private fun reevaluateAiDuplicates() {
-        if (!isAiOcr()) return
-        val keys = duplicateKeysForBook(selectedBookId)
-        val chosen = BillImportSession.selectedSourceRows ?: mutableSetOf()
+        if (!isAiImport()) return
+        val matches = AiImportDuplicateScanner.scan(
+            candidates = items.map { it.candidate },
+            existing = existingTransactionsForBook(selectedBookId)
+        )
+        val saved = BillImportSession.selectedSourceRows
+        val chosen = saved ?: mutableSetOf()
         for (item in items) {
-            val duplicate = candidateDuplicateKey(item.candidate) in keys
-            item.candidate = item.candidate.copy(suspectedDuplicate = duplicate)
+            val reason = matches[item.candidate.sourceRow].orEmpty()
+            val duplicate = reason.isNotEmpty()
+            item.candidate = item.candidate.copy(
+                suspectedDuplicate = duplicate,
+                duplicateReason = reason
+            )
             if (duplicate && item.selected) {
                 item.selected = false
                 chosen -= item.candidate.sourceRow
             }
         }
-        BillImportSession.selectedSourceRows = chosen
+        if (saved != null) BillImportSession.selectedSourceRows = chosen
     }
 
     private fun aiDuplicateCount(): Int = items.count { it.candidate.suspectedDuplicate }
@@ -378,6 +396,9 @@ class ImportPreviewFragment : Fragment() {
             ai && (it.contains("默认账户") || it.contains("账户名已按本地账户匹配"))
         }.toMutableList()
         if (ai) warnings += "账户统一使用上方所选账户，可在明细中单独修改"
+        if (isAiImport()) {
+            warnings += "疑似重复按「同账户、同收支类型 + 金额（含近期多笔合计）」判断，备注不参与；可手动勾选后导入"
+        }
         binding.importWarningsText.text = warnings.joinToString("\n")
         binding.importWarningsText.visibility =
             if (warnings.isEmpty()) View.GONE else View.VISIBLE
@@ -502,10 +523,8 @@ class ImportPreviewFragment : Fragment() {
                     return@setOnClickListener
                 }
                 val note = b.editCandidateNote.text?.toString()?.trim().orEmpty()
-                val duplicate = if (isAiOcr()) {
-                    BillImporter.duplicateKey(
-                        date, cents, kind, account.id, "", note
-                    ) in duplicateKeysForBook(selectedBookId)
+                val duplicate = if (isAiImport()) {
+                    false
                 } else {
                     BillImporter.duplicateKey(
                         date, cents, kind, account.id, "", note
@@ -520,12 +539,21 @@ class ImportPreviewFragment : Fragment() {
                     accountId = account.id,
                     accountName = account.name,
                     note = note,
-                    suspectedDuplicate = duplicate
+                    suspectedDuplicate = duplicate,
+                    duplicateReason = ""
                 )
                 item.selected = true
                 val chosen = BillImportSession.selectedSourceRows ?: mutableSetOf()
                 chosen += item.candidate.sourceRow
                 BillImportSession.selectedSourceRows = chosen
+                if (isAiImport()) {
+                    reevaluateAiDuplicates()
+                    // 用户刚手工编辑过这一条，保持勾选，避免被批量查重再次取消。
+                    item.selected = true
+                    val after = BillImportSession.selectedSourceRows ?: mutableSetOf()
+                    after += item.candidate.sourceRow
+                    BillImportSession.selectedSourceRows = after
+                }
                 refreshUi()
                 toast("已更新这条记录，请继续核对")
                 dialog.dismiss()
@@ -548,7 +576,7 @@ class ImportPreviewFragment : Fragment() {
                 selectedBookId = books[which].id
                 BillImportSession.selectedBookId = selectedBookId
                 dialog.dismiss()
-                if (isAiOcr()) {
+                if (isAiImport()) {
                     reevaluateAiDuplicates()
                     toast("已切换账本，重新检测到 ${aiDuplicateCount()} 笔疑似重复")
                 }
@@ -779,7 +807,12 @@ class ImportPreviewFragment : Fragment() {
             lines += "第 ${it.sourceRow} 行 · 方向待指定：收/支「${it.rawDirection}」"
         }
         skippedDuplicates.sortedBy { it.sourceRow }.forEach {
-            lines += "第 ${it.sourceRow} 行 · 疑似重复（已跳过）：${it.date} ${fmtYuan(it.amount)}"
+            val reason = it.duplicateReason
+                .takeIf { value -> value.isNotBlank() }
+                ?.let { value -> " · $value" }
+                .orEmpty()
+            lines += "第 ${it.sourceRow} 行 · 疑似重复（已跳过）：" +
+                "${it.date} ${fmtYuan(it.amount)}$reason"
         }
         if (lines.isEmpty()) lines += "没有未导入记录"
         return lines
@@ -874,8 +907,18 @@ private class ImportCandidateAdapter(
                     if (candidate.kind == "income") R.color.primary else R.color.expense
                 )
             )
-            binding.importCandidateMeta.text =
-                "${candidate.categoryName} · ${candidate.accountName} · 第 ${candidate.sourceRow} 行"
+            binding.importCandidateMeta.text = buildString {
+                append(candidate.categoryName)
+                append(" · ")
+                append(candidate.accountName)
+                append(" · 第 ")
+                append(candidate.sourceRow)
+                append(" 行")
+                if (candidate.duplicateReason.isNotBlank()) {
+                    append(" · ")
+                    append(candidate.duplicateReason)
+                }
+            }
             binding.importCandidateNote.text = candidate.note.ifBlank { "（无备注）" }
             binding.importCandidateBadge.visibility =
                 if (candidate.suspectedDuplicate) View.VISIBLE else View.GONE

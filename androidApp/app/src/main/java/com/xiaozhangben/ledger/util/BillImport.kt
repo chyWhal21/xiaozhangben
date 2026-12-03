@@ -46,7 +46,9 @@ data class ImportCandidate(
     val accountId: String,
     val accountName: String,
     val note: String,
-    val suspectedDuplicate: Boolean
+    val suspectedDuplicate: Boolean,
+    /** 宽松查重命中时的具体原因；普通表格导入保持空串。 */
+    val duplicateReason: String = ""
 )
 
 data class PendingDirection(

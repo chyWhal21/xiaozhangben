@@ -7,8 +7,9 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.fragment.app.Fragment
 import com.xiaozhangben.ledger.databinding.FragmentInfoPageBinding
+import com.xiaozhangben.ledger.util.Changelog
 
-/** 设置中的帮助 / 关于统一信息子页面。 */
+/** 设置中的帮助 / 关于 / 更新日志统一信息子页面。 */
 class InfoPageFragment : Fragment() {
 
     private var _binding: FragmentInfoPageBinding? = null
@@ -24,8 +25,18 @@ class InfoPageFragment : Fragment() {
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        binding.infoText.text =
-            if (arguments?.getString(ARG_PAGE) == PAGE_ABOUT) buildAboutText() else HELP_TEXT
+        val page = arguments?.getString(ARG_PAGE)
+        binding.infoText.text = when (page) {
+            PAGE_ABOUT -> buildAboutText()
+            PAGE_CHANGELOG -> Changelog.allText()
+            else -> HELP_TEXT
+        }
+        // 只有“关于”页显示“查看更新日志”按钮；帮助页和日志页本身不显示。
+        binding.btnOpenChangelog.visibility =
+            if (page == PAGE_ABOUT) View.VISIBLE else View.GONE
+        binding.btnOpenChangelog.setOnClickListener {
+            (activity as? MainActivity)?.openChangelogPage(fromAbout = true)
+        }
     }
 
     private fun buildAboutText(): String {
@@ -45,7 +56,9 @@ class InfoPageFragment : Fragment() {
 84a51f27dce2c554336ae45337e343f3685db11f42f81fef8d0c7ba0964d400d
 
 开源组件：AndroidX / Kotlin / Material（Apache-2.0）
-项目许可：MIT；组件许可见 THIRD_PARTY_NOTICES.md"""
+项目许可：MIT；组件许可见 THIRD_PARTY_NOTICES.md
+
+更新日志：点击下方按钮查看历次版本更新内容。"""
     }
 
     override fun onDestroyView() {
@@ -56,10 +69,14 @@ class InfoPageFragment : Fragment() {
     companion object {
         private const val ARG_PAGE = "page"
         private const val PAGE_ABOUT = "about"
+        private const val PAGE_CHANGELOG = "changelog"
 
         fun help(): InfoPageFragment = InfoPageFragment()
         fun about(): InfoPageFragment = InfoPageFragment().apply {
             arguments = Bundle().apply { putString(ARG_PAGE, PAGE_ABOUT) }
+        }
+        fun changelog(): InfoPageFragment = InfoPageFragment().apply {
+            arguments = Bundle().apply { putString(ARG_PAGE, PAGE_CHANGELOG) }
         }
 
         private val HELP_TEXT = """

@@ -30,6 +30,8 @@ import com.xiaozhangben.ledger.util.AiTablePayload
 import com.xiaozhangben.ledger.util.AppVersion
 import com.xiaozhangben.ledger.util.Backup
 import com.xiaozhangben.ledger.util.BillImporter
+import com.xiaozhangben.ledger.util.Changelog
+import com.xiaozhangben.ledger.util.ChangelogEntry
 import com.xiaozhangben.ledger.util.ImportAccountRef
 import com.xiaozhangben.ledger.util.ImportCategoryRef
 import com.xiaozhangben.ledger.util.ImportContext
@@ -61,6 +63,9 @@ class MainActivity : AppCompatActivity() {
         const val REQ_AI_OCR_GALLERY = 1006
         const val REQ_AI_OCR_CAMERA = 1007
 
+        /** 上次已经看过的版本；用于“更新后首次进入”的本次更新内容弹窗。 */
+        private const val KEY_LAST_SEEN_VERSION = "last_seen_version_code"
+
         /** 每次进程冷启动只自动检查一次；Activity 重建不重复联网。 */
         @Volatile
         private var startupUpdateChecked = false
@@ -80,6 +85,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var budgetFragment: BudgetFragment
     private lateinit var helpFragment: InfoPageFragment
     private lateinit var aboutFragment: InfoPageFragment
+    private lateinit var changelogFragment: InfoPageFragment
     private lateinit var importFragment: ImportPreviewFragment
     private lateinit var aiSettingsFragment: AiSettingsFragment
     private lateinit var updateFragment: UpdateFragment
@@ -87,9 +93,16 @@ class MainActivity : AppCompatActivity() {
     private var inSubPage = false
     private var subPageTitle = ""
     private var subPageTag = ""
+    /** 更新日志是否从“关于”进入；是的话返回时回到关于，而不是设置首页。 */
+    private var changelogFromAbout = false
     private val subPageBackCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
             requestCloseSubPage()
+        }
+    }
+    private val addPageBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            leaveAddPage()
         }
     }
 
@@ -104,11 +117,17 @@ class MainActivity : AppCompatActivity() {
         UpdateInstaller.cleanStartupCache(applicationContext)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
-        binding.toolbar.setNavigationOnClickListener { requestCloseSubPage() }
+        binding.toolbar.setNavigationOnClickListener {
+            when {
+                inSubPage -> requestCloseSubPage()
+                currentTab == Tab.ADD -> leaveAddPage()
+            }
+        }
         binding.toolbar.setOnClickListener {
-            if (!inSubPage) showBookSwitcher()
+            if (!inSubPage && currentTab != Tab.ADD) showBookSwitcher()
         }
         onBackPressedDispatcher.addCallback(this, subPageBackCallback)
+        onBackPressedDispatcher.addCallback(this, addPageBackCallback)
 
         if (savedInstanceState == null) {
             homeFragment = HomeFragment()
@@ -122,6 +141,7 @@ class MainActivity : AppCompatActivity() {
             budgetFragment = BudgetFragment()
             helpFragment = InfoPageFragment.help()
             aboutFragment = InfoPageFragment.about()
+            changelogFragment = InfoPageFragment.changelog()
             importFragment = ImportPreviewFragment()
             aiSettingsFragment = AiSettingsFragment()
             updateFragment = UpdateFragment()
@@ -137,6 +157,7 @@ class MainActivity : AppCompatActivity() {
                 .add(R.id.fragmentContainer, budgetFragment, "budgetPage")
                 .add(R.id.fragmentContainer, helpFragment, "helpPage")
                 .add(R.id.fragmentContainer, aboutFragment, "aboutPage")
+                .add(R.id.fragmentContainer, changelogFragment, "changelogPage")
                 .add(R.id.fragmentContainer, importFragment, "importPage")
                 .add(R.id.fragmentContainer, aiSettingsFragment, "aiPage")
                 .add(R.id.fragmentContainer, updateFragment, "updatePage")
@@ -150,6 +171,7 @@ class MainActivity : AppCompatActivity() {
                 .hide(budgetFragment)
                 .hide(helpFragment)
                 .hide(aboutFragment)
+                .hide(changelogFragment)
                 .hide(importFragment)
                 .hide(aiSettingsFragment)
                 .hide(updateFragment)
@@ -166,6 +188,7 @@ class MainActivity : AppCompatActivity() {
             budgetFragment = supportFragmentManager.findFragmentByTag("budgetPage") as BudgetFragment
             helpFragment = supportFragmentManager.findFragmentByTag("helpPage") as InfoPageFragment
             aboutFragment = supportFragmentManager.findFragmentByTag("aboutPage") as InfoPageFragment
+            changelogFragment = supportFragmentManager.findFragmentByTag("changelogPage") as InfoPageFragment
             importFragment = supportFragmentManager.findFragmentByTag("importPage") as ImportPreviewFragment
             aiSettingsFragment = supportFragmentManager.findFragmentByTag("aiPage") as AiSettingsFragment
             updateFragment = supportFragmentManager.findFragmentByTag("updatePage") as UpdateFragment
@@ -174,12 +197,18 @@ class MainActivity : AppCompatActivity() {
         binding.tabHome.setOnClickListener { selectTab(Tab.HOME) }
         binding.tabBills.setOnClickListener { selectTab(Tab.BILLS) }
         binding.tabStats.setOnClickListener { selectTab(Tab.STATS) }
-        binding.fabAdd.setOnClickListener {
-            showAddActionMenu()
+        binding.fabAdd.setOnClickListener { onAddFabClick() }
+        binding.fabAdd.setOnLongClickListener {
+            // 长按始终只弹二选一，不直接执行默认方式。
+            showAddActionMenu(firstPick = false)
+            true
         }
         binding.tabSettings.setOnClickListener { selectTab(Tab.SETTINGS) }
 
         val restoredTab = savedInstanceState?.getString("tab")?.let {
+            runCatching { Tab.valueOf(it) }.getOrNull()
+        } ?: Tab.HOME
+        tabBeforeAdd = savedInstanceState?.getString("tabBeforeAdd")?.let {
             runCatching { Tab.valueOf(it) }.getOrNull()
         } ?: Tab.HOME
         inSubPage = savedInstanceState?.getBoolean("inSubPage") ?: false
@@ -191,11 +220,17 @@ class MainActivity : AppCompatActivity() {
         } else {
             selectTab(restoredTab)
         }
-        scheduleStartupUpdateCheck()
+        // 等首帧布局完成后再弹公告，避免在 onCreate 里直接 show 时窗口 token 尚未就绪。
+        binding.root.post {
+            if (isFinishing || isDestroyed) return@post
+            // 刚更新完先弹“本次更新内容”；公告关掉后再做更新检查，避免两个弹窗叠在一起。
+            if (!maybeShowWhatsNew()) scheduleStartupUpdateCheck()
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("tab", currentTab.name)
+        outState.putString("tabBeforeAdd", tabBeforeAdd.name)
         outState.putBoolean("inSubPage", inSubPage)
         outState.putString("subPageTitle", subPageTitle)
         outState.putString("subPageTag", subPageTag)
@@ -204,6 +239,9 @@ class MainActivity : AppCompatActivity() {
 
     private enum class Tab { HOME, BILLS, STATS, ADD, SETTINGS }
     private var currentTab: Tab = Tab.HOME
+
+    /** 进入记账页之前所在的主页面；记账页顶栏返回时回到这里。 */
+    private var tabBeforeAdd: Tab = Tab.HOME
 
     private fun selectTab(tab: Tab) {
         if (inSubPage && subPageTag == "updatePage" && updateFragment.isTransferRunning()) {
@@ -220,7 +258,7 @@ class MainActivity : AppCompatActivity() {
         binding.toolbar.navigationIcon = null
         binding.toolbar.navigationContentDescription = null
         currentTab = tab
-        applyMainToolbar()
+        if (tab == Tab.ADD) applyAddToolbar() else applyMainToolbar()
         val target = when (tab) {
             Tab.HOME -> homeFragment
             Tab.BILLS -> billsFragment
@@ -231,6 +269,7 @@ class MainActivity : AppCompatActivity() {
         showTab(target)
         updateBottomNav(tab)
         binding.fabAdd.visibility = if (tab == Tab.ADD) View.GONE else View.VISIBLE
+        addPageBackCallback.isEnabled = tab == Tab.ADD
     }
 
     fun openSubPage(target: Fragment, title: String, tag: String) {
@@ -250,6 +289,7 @@ class MainActivity : AppCompatActivity() {
         binding.toolbar.navigationIcon = ContextCompat.getDrawable(this, R.drawable.ic_arrow_back)
         binding.toolbar.navigationContentDescription = "返回"
         subPageBackCallback.isEnabled = true
+        addPageBackCallback.isEnabled = false
     }
 
     /** 所有主页面共享顶栏账本切换；设置子页面仍显示各自标题与返回。 */
@@ -259,6 +299,26 @@ class MainActivity : AppCompatActivity() {
         binding.toolbar.contentDescription = "当前账本：$name，点击切换"
         binding.toolbar.isClickable = true
         binding.toolbar.isFocusable = true
+    }
+
+    /** 记账页复用共享顶栏：左侧返回，标题区分新增/编辑；不显示账本切换。 */
+    private fun applyAddToolbar() {
+        binding.toolbar.title = if (addFragment.isEditing()) "编辑记录" else "记一笔"
+        binding.toolbar.contentDescription = null
+        binding.toolbar.isClickable = false
+        binding.toolbar.isFocusable = false
+        binding.toolbar.navigationIcon = ContextCompat.getDrawable(this, R.drawable.ic_arrow_back)
+        binding.toolbar.navigationContentDescription = "返回"
+    }
+
+    /** 记账页顶栏返回：回到进入记账页之前的页面，保留表单草稿。 */
+    private fun leaveAddPage() {
+        val target = if (tabBeforeAdd == Tab.ADD) Tab.HOME else tabBeforeAdd
+        selectTab(target)
+    }
+
+    private fun rememberTabBeforeAdd() {
+        if (currentTab != Tab.ADD) tabBeforeAdd = currentTab
     }
 
     private fun currentBookName(): String = if (Ledger.currentBookId.isEmpty()) {
@@ -303,6 +363,7 @@ class MainActivity : AppCompatActivity() {
         "budget" -> budgetFragment
         "help" -> helpFragment
         "about" -> aboutFragment
+        "changelogPage" -> changelogFragment
         "importPage" -> importFragment
         "aiPage" -> aiSettingsFragment
         "updatePage" -> updateFragment
@@ -315,6 +376,7 @@ class MainActivity : AppCompatActivity() {
         "budget" -> "预算设置"
         "help" -> "帮助"
         "about" -> "关于"
+        "changelogPage" -> "更新日志"
         "importPage" -> "导入账单"
         "aiPage" -> "AI 接口设置"
         "updatePage" -> "检查更新"
@@ -327,6 +389,10 @@ class MainActivity : AppCompatActivity() {
     fun openBudget() = openSubPage(budgetFragment, "预算设置", "budget")
     fun openHelpPage() = openSubPage(helpFragment, "帮助", "help")
     fun openAboutPage() = openSubPage(aboutFragment, "关于", "about")
+    fun openChangelogPage(fromAbout: Boolean = false) {
+        changelogFromAbout = fromAbout
+        openSubPage(changelogFragment, "更新日志", "changelogPage")
+    }
     fun openAiSettings() = openSubPage(aiSettingsFragment, "AI 接口设置", "aiPage")
     fun openUpdatePage() = openSubPage(updateFragment, "检查更新", "updatePage")
 
@@ -345,6 +411,12 @@ class MainActivity : AppCompatActivity() {
     private fun closeSubPage() {
         if (!inSubPage) return
         if (subPageTag == "importPage") clearBillImportSession()
+        // 从“关于 → 查看更新日志”进来的，返回时回到关于，而不是直接回设置首页。
+        if (subPageTag == "changelogPage" && changelogFromAbout) {
+            changelogFromAbout = false
+            openSubPage(aboutFragment, "关于", "about")
+            return
+        }
         inSubPage = false
         subPageBackCallback.isEnabled = false
         selectTab(Tab.SETTINGS)
@@ -374,6 +446,7 @@ class MainActivity : AppCompatActivity() {
             .hide(budgetFragment)
             .hide(helpFragment)
             .hide(aboutFragment)
+            .hide(changelogFragment)
             .hide(importFragment)
             .hide(aiSettingsFragment)
             .hide(updateFragment)
@@ -407,6 +480,7 @@ class MainActivity : AppCompatActivity() {
 
     fun startEditTransaction(txId: String) {
         if (Ledger.transactions.none { it.id == txId }) return
+        rememberTabBeforeAdd()
         // 先建立编辑态再显示页面：全局视图的“禁止新增”检查必须看到非空 editTxId。
         addFragment.startEdit(txId)
         selectTab(Tab.ADD)
@@ -423,35 +497,135 @@ class MainActivity : AppCompatActivity() {
         backupFragment.refresh()
         budgetFragment.refresh()
         if (!inSubPage) {
-            binding.toolbar.title = "${currentBookName()} ▾"
-            binding.toolbar.contentDescription = "当前账本：${currentBookName()}，点击切换"
+            if (currentTab == Tab.ADD) applyAddToolbar() else applyMainToolbar()
         }
     }
 
-    /* ---------- 冷启动自动检查更新 ---------- */
+    /* ---------- 记一笔入口 ---------- */
 
-    private fun showAddActionMenu() {
-        if (inSubPage && subPageTag == "updatePage" && updateFragment.isTransferRunning()) {
-            toast("更新正在检查或下载，请稍候")
-            return
+    /**
+     * 短按「＋」：
+     *  - 还没选过：第一次弹出二选一，选完自动成为默认；
+     *  - 选了“每次询问”：每次都弹；
+     *  - 已有默认：直接进入默认方式。
+     */
+    private fun onAddFabClick() {
+        if (!ensureAddActionAllowed()) return
+        when (AddEntryPreference.load()) {
+            AddEntryPreference.MANUAL -> openManualAdd()
+            AddEntryPreference.AI_OCR -> startAiOcr()
+            AddEntryPreference.ASK -> showAddActionMenu(firstPick = false)
+            else -> showAddActionMenu(firstPick = true)
         }
-        if (inSubPage && subPageTag == "importPage" && importFragment.isImportRunning()) {
-            toast("导入正在写入数据库，请稍候")
-            return
-        }
+    }
+
+    private fun openManualAdd() {
+        rememberTabBeforeAdd()
+        // 先复位编辑态再切页面，顶栏标题才会显示“记一笔”而不是“编辑记录”。
+        addFragment.startNew()
+        selectTab(Tab.ADD)
+    }
+
+    /**
+     * 打开“记一笔”二选一弹窗。
+     *
+     * [firstPick] 为 true：用户还没选过，勾选框默认勾选，选完自动成为默认；
+     * 为 false：长按或“每次询问”，勾选框默认不勾，勾了才更新默认，否则只临时使用一次。
+     */
+    private fun showAddActionMenu(firstPick: Boolean) {
+        if (!ensureAddActionAllowed()) return
         val dialog = com.google.android.material.bottomsheet.BottomSheetDialog(this)
         val sheet = DialogAddActionBinding.inflate(layoutInflater)
         dialog.setContentView(sheet.root)
+        sheet.rememberAddChoice.isChecked = firstPick
         sheet.actionManual.setOnClickListener {
+            commitAddChoice(sheet.rememberAddChoice.isChecked, AddEntryPreference.MANUAL, firstPick)
             dialog.dismiss()
-            selectTab(Tab.ADD)
-            addFragment.startNew()
+            openManualAdd()
         }
         sheet.actionAiOcr.setOnClickListener {
+            commitAddChoice(sheet.rememberAddChoice.isChecked, AddEntryPreference.AI_OCR, firstPick)
             dialog.dismiss()
             startAiOcr()
         }
         sheet.actionCancel.setOnClickListener { dialog.dismiss() }
+        dialog.show()
+    }
+
+    private fun commitAddChoice(remember: Boolean, mode: String, firstPick: Boolean) {
+        if (remember) {
+            AddEntryPreference.save(mode)
+        } else if (firstPick) {
+            // 首次选择时用户明确取消勾选：进入“每次询问”，避免下一次又被自动记住。
+            AddEntryPreference.save(AddEntryPreference.ASK)
+        }
+    }
+
+    private fun ensureAddActionAllowed(): Boolean {
+        if (inSubPage && subPageTag == "updatePage" && updateFragment.isTransferRunning()) {
+            toast("更新正在检查或下载，请稍候")
+            return false
+        }
+        if (inSubPage && subPageTag == "importPage" && importFragment.isImportRunning()) {
+            toast("导入正在写入数据库，请稍候")
+            return false
+        }
+        return true
+    }
+
+    /* ---------- 更新后首启公告 / 冷启动检查更新 ---------- */
+
+    /**
+     * 更新后第一次进入时，弹窗显示当前版本的更新内容。
+     * 返回 true 表示已经弹过；更新检查会由公告关闭时的回调再调度，不在这里叠加。
+     */
+    private fun maybeShowWhatsNew(): Boolean {
+        val current = AppVersion.read(this)
+        val lastSeen = Ledger.getSetting(KEY_LAST_SEEN_VERSION)?.toIntOrNull()
+        val isUpdate = if (lastSeen == null) {
+            // 首次安装时 lastUpdateTime == firstInstallTime，不弹；覆盖安装才弹。
+            wasUpdatedPackage()
+        } else {
+            current.versionCode > lastSeen
+        }
+        // 先记录，避免旋转屏幕或重新进入时重复弹；首次安装也记录，下次不再弹。
+        if (lastSeen == null || current.versionCode > lastSeen) {
+            Ledger.putSetting(KEY_LAST_SEEN_VERSION, current.versionCode.toString())
+        }
+        if (!isUpdate) return false
+        val entry = Changelog.forVersion(current.versionCode) ?: return false
+        showWhatsNewDialog(entry)
+        return true
+    }
+
+    private fun wasUpdatedPackage(): Boolean = try {
+        val info = packageManager.getPackageInfo(packageName, 0)
+        info.lastUpdateTime > info.firstInstallTime
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun showWhatsNewDialog(entry: ChangelogEntry) {
+        val message = buildString {
+            append("版本：").append(entry.versionName)
+                .append("（versionCode ").append(entry.versionCode).append("）\n\n")
+            append(Changelog.textOf(entry))
+        }
+        var openedChangelog = false
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("本次更新内容")
+            .setMessage(message)
+            .setNeutralButton("查看更新日志") { _, _ ->
+                openedChangelog = true
+                openChangelogPage()
+            }
+            .setPositiveButton("知道了", null)
+            .create()
+        // 公告关掉后再做本次冷启动的更新检查，避免两个弹窗叠在一起；
+        // 如果用户直接去看日志，本次就先不检查，下次冷启动照常检查。
+        dialog.setOnDismissListener {
+            if (!openedChangelog) scheduleStartupUpdateCheck()
+        }
         dialog.show()
     }
 

@@ -1,7 +1,7 @@
 {
-  "versionCode": 600,
-  "versionName": "6.0.0",
-  "downloadUrl": "https://github.com/chyWhal21/xiaozhangben/releases/download/v6.0.0/xiaozhangben-v6.0.0.apk",
-  "sha256": "2A92BBCF3EFEED8ACA15A4641460CAA99AF171B810E224223A3D20D70BC7BC8E",
-  "notes": "1. 新增多账本，账户余额保持全局统一\n2. 新增月度预算（全局 + 分账本）\n3. 新增微信/支付宝账单与 Excel/CSV 导入\n4. 新增 AI 截图识别（需自行配置 API）\n5. 新增应用内检查更新\n6. 修复编辑账户导致余额清零的问题"
+  "versionCode": 601,
+  "versionName": "6.0.1",
+  "downloadUrl": "https://github.com/chyWhal21/xiaozhangben/releases/download/v6.0.1/xiaozhangben-v6.0.1.apk",
+  "sha256": "AFCEF903F5C86F4B89794FDBC1BF0FB00A41F4F6F13914EC6E18F6A1EAD52FE9",
+  "notes": "【新增】\n- 首页预算栏下方新增账户余额预览，点卡片可进入账户管理。\n- 记账页新增返回按钮，返回时保留已填内容。\n- 更新后首次进入会弹窗显示本次更新内容。\n- 关于页新增「查看更新日志」入口。\n【优化】\n- 「＋」会记住首次选择，之后短按直接进入，长按可随时切换，默认方式可在设置中修改。\n- AI 导入查重放宽：同账户金额或多笔合计相同即提示重复，备注不再参与判断。\n- AI 核对页默认勾选可导入项。\n【修复】\n- 修复「记账默认方式」弹窗只显示说明、没有选项的问题。"
 }

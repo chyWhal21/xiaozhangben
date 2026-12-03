@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
@@ -12,6 +13,7 @@ import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.xiaozhangben.ledger.R
+import com.xiaozhangben.ledger.data.ACCOUNT_TYPES
 import com.xiaozhangben.ledger.data.Ledger
 import com.xiaozhangben.ledger.data.Transaction
 import com.xiaozhangben.ledger.databinding.FragmentHomeBinding
@@ -57,6 +59,9 @@ class HomeFragment : Fragment() {
         binding.btnViewAll.setOnClickListener {
             (activity as? MainActivity)?.showBillsTab()
         }
+        binding.btnManageAccounts.setOnClickListener {
+            (activity as? MainActivity)?.openAccounts()
+        }
         refresh()
     }
 
@@ -68,9 +73,67 @@ class HomeFragment : Fragment() {
     fun refresh() {
         renderSummary()
         renderBudget()
+        renderAccounts()
         binding.trendChart.setData(Ledger.last12Months())
         renderRecent()
     }
+
+    /**
+     * 首页预算栏下方的账户余额预览：只占一行高度，每个账户一张小卡片。
+     * 余额是全局的（跨账本），点任意卡片可进入账户管理。
+     */
+    private fun renderAccounts() {
+        val accounts = Ledger.accounts
+        if (accounts.isEmpty()) {
+            binding.accountsPreviewRow.visibility = View.GONE
+            return
+        }
+        binding.accountsPreviewRow.visibility = View.VISIBLE
+        binding.tvHomeTotalAssets.text = fmtYuan(Ledger.totalAssets())
+        binding.homeAccountList.removeAllViews()
+        accounts.forEach { account ->
+            val balance = Ledger.balanceOf(account.id)
+            val type = ACCOUNT_TYPES.find { it.v == account.type }
+            val chip = LinearLayout(requireContext()).apply {
+                orientation = LinearLayout.VERTICAL
+                background = ContextCompat.getDrawable(requireContext(), R.drawable.bg_chip)
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+                isClickable = true
+                isFocusable = true
+                contentDescription =
+                    "账户 ${account.name}，余额 ${fmtYuan(balance)}，点击管理账户"
+                setOnClickListener {
+                    (activity as? MainActivity)?.openAccounts()
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    setMargins(0, 0, dp(8), 0)
+                }
+            }
+            chip.addView(TextView(requireContext()).apply {
+                text = "${type?.e ?: "👛"} ${account.name}"
+                textSize = 11f
+                setTextColor(ContextCompat.getColor(requireContext(), R.color.muted))
+            })
+            chip.addView(TextView(requireContext()).apply {
+                text = fmtYuan(balance)
+                textSize = 14f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(
+                    ContextCompat.getColor(
+                        requireContext(),
+                        if (balance < 0L) R.color.expense else R.color.ink
+                    )
+                )
+                setPadding(0, dp(1), 0, 0)
+            })
+            binding.homeAccountList.addView(chip)
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun renderBudget() {
         renderBudgetCard(

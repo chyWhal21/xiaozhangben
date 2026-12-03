@@ -21,7 +21,7 @@ if ($LASTEXITCODE -ne 0) { throw "Build failed, exit=$LASTEXITCODE" }
 
 $GradleKts = Get-Content -LiteralPath (Join-Path $Project 'app\build.gradle.kts') -Raw
 $VersionName = ([regex]'versionName\s*=\s*"([^"]+)"').Match($GradleKts).Groups[1].Value
-if ($VersionName -ne '6.0.0') { throw "Unexpected version: $VersionName" }
+if ($VersionName -ne '6.0.1') { throw "Unexpected version: $VersionName" }
 $Apk = Join-Path $Project 'app\build\outputs\apk\release\app-release.apk'
 if (-not (Test-Path -LiteralPath $Apk)) { throw "APK not found: $Apk" }
 $Target = Join-Path $ProjRoot "releases\xiaozhangben-v$VersionName.apk"

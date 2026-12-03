@@ -28,6 +28,7 @@ verification/artifact-temp/
 releases/*.apk
 !releases/xiaozhangben-v6.0.0-dev6.apk
 !releases/xiaozhangben-v6.0.0.apk
+!releases/xiaozhangben-v6.0.1.apk
 
 # OS / editor / temporary files
 .DS_Store
