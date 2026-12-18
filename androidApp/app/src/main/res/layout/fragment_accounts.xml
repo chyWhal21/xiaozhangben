@@ -119,6 +119,15 @@
             android:textColor="@color/white"
             android:textSize="14sp" />
 
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:paddingHorizontal="4dp"
+            android:text="长按拖动排序；此顺序也会用于快捷填入的分类选择"
+            android:textColor="@color/muted"
+            android:textSize="12sp" />
+
         <androidx.recyclerview.widget.RecyclerView
             android:id="@+id/catList"
             android:layout_width="match_parent"

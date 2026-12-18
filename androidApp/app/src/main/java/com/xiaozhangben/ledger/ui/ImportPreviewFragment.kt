@@ -22,6 +22,8 @@ import com.xiaozhangben.ledger.databinding.DialogEditImportCandidateBinding
 import com.xiaozhangben.ledger.databinding.FragmentImportPreviewBinding
 import com.xiaozhangben.ledger.databinding.ItemImportCandidateBinding
 import com.xiaozhangben.ledger.util.AiImportDuplicateScanner
+import com.xiaozhangben.ledger.util.AiOcrParser
+import com.xiaozhangben.ledger.util.AiPendingRecord
 import com.xiaozhangben.ledger.util.BillImporter
 import com.xiaozhangben.ledger.util.ImportAccountRef
 import com.xiaozhangben.ledger.util.ImportCandidate
@@ -37,6 +39,7 @@ import com.xiaozhangben.ledger.util.fmtYuan
 import com.xiaozhangben.ledger.util.nowIso
 import com.xiaozhangben.ledger.util.parseYuanToCents
 import com.xiaozhangben.ledger.util.plainYuan
+import com.xiaozhangben.ledger.util.todayStr
 import com.xiaozhangben.ledger.util.uuid
 
 enum class BillImportCommitState { IDLE, RUNNING, DONE }
@@ -120,6 +123,7 @@ class ImportPreviewFragment : Fragment() {
     private val items = mutableListOf<PreviewItem>()
     private val failures = mutableListOf<ImportFailure>()
     private val pending = mutableListOf<PendingDirection>()
+    private val pendingAi = mutableListOf<AiPendingRecord>()
     private var result: ImportResult? = null
     private var contextForImport: ImportContext? = null
     private lateinit var adapter: ImportCandidateAdapter
@@ -180,7 +184,9 @@ class ImportPreviewFragment : Fragment() {
         }
         binding.btnImportConfirm.setOnClickListener { confirmImport() }
         binding.btnShowImportProblems.setOnClickListener { showProblems() }
-        binding.btnResolvePending.setOnClickListener { showPendingPicker() }
+        binding.btnResolvePending.setOnClickListener {
+            if (pendingAi.isNotEmpty()) showAiPendingList() else showPendingPicker()
+        }
         binding.btnImportSelectAll.setOnClickListener {
             if (importing || importDone) return@setOnClickListener
             items.forEach { it.selected = true }
@@ -223,6 +229,7 @@ class ImportPreviewFragment : Fragment() {
         items.clear()
         failures.clear()
         pending.clear()
+        pendingAi.clear()
         importing = false
         importDone = false
         expiredHandled = false
@@ -238,12 +245,14 @@ class ImportPreviewFragment : Fragment() {
         items.clear()
         failures.clear()
         pending.clear()
+        pendingAi.clear()
         val savedSelection = BillImportSession.selectedSourceRows
         items += loaded.candidates.map {
             PreviewItem(it, savedSelection?.contains(it.sourceRow) ?: false)
         }
         failures += loaded.failures
         pending += loaded.pendingDirections
+        pendingAi += loaded.pendingAi
         contextForImport = buildContext()
         val savedBook = BillImportSession.selectedBookId
         selectedBookId = savedBook.takeIf { Ledger.bookById(it) != null }
@@ -339,14 +348,16 @@ class ImportPreviewFragment : Fragment() {
                     date = it.date,
                     amount = it.amount,
                     kind = it.kind,
-                    accountId = it.fromAccountId
+                    accountId = it.fromAccountId,
+                    note = it.note
                 )
             }
             .toList()
 
     /**
      * 换账本/换账户后按目标账本重新查重。
-     * 只比较账户、收支类型和金额（含近期多笔合计），备注与同一天都不再要求。
+     * v6.0.2 适中偏严：同日同额、相邻日同额且商户/备注相似、2-4 笔组合同日或相邻日
+     * 且必须有辅助依据；彻底取消跨 30 天任意金额组合。
      */
     private fun reevaluateAiDuplicates() {
         if (!isAiImport()) return
@@ -383,7 +394,10 @@ class ImportPreviewFragment : Fragment() {
                 importing -> append("正在写入数据库，请稍候…\n")
                 importDone -> append("本次导入已完成：${BillImportSession.lastImportedCount} 笔\n")
             }
-            append("可导入 ${items.size} 笔 · 已选 $selected 笔 · 疑似重复 $duplicates 笔")
+            val normal = items.count { !it.candidate.suspectedDuplicate }
+            val failed = failures.size + pending.size
+            append("正常 $normal 笔 · 待确认 ${pendingAi.size} 笔 · 疑似重复 $duplicates 笔 · 识别失败 ${failures.size} 笔")
+            append("\n可导入 ${items.size} 笔 · 已选 $selected 笔")
             val unresolved = failures.size + pending.size
             if (unresolved > 0) {
                 append("\n未导入 $unresolved 笔")
@@ -397,7 +411,7 @@ class ImportPreviewFragment : Fragment() {
         }.toMutableList()
         if (ai) warnings += "账户统一使用上方所选账户，可在明细中单独修改"
         if (isAiImport()) {
-            warnings += "疑似重复按「同账户、同收支类型 + 金额（含近期多笔合计）」判断，备注不参与；可手动勾选后导入"
+            warnings += "疑似重复只做提示：同日同额，或相邻日同额且有商户/备注/时间相似依据，或同日/相邻日 2-4 笔合计相同且有辅助依据；默认不勾选，可手动勾选导入"
         }
         binding.importWarningsText.text = warnings.joinToString("\n")
         binding.importWarningsText.visibility =
@@ -415,14 +429,20 @@ class ImportPreviewFragment : Fragment() {
 
         binding.importCandidateList.visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
         binding.importEmptyText.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
-        binding.btnResolvePending.visibility = if (pending.isEmpty()) View.GONE else View.VISIBLE
-        binding.btnResolvePending.text = "指定待确认方向（${pending.size} 笔）"
+        val aiPendingCount = pendingAi.size
+        binding.btnResolvePending.visibility =
+            if (pending.isEmpty() && aiPendingCount == 0) View.GONE else View.VISIBLE
+        binding.btnResolvePending.text = if (aiPendingCount > 0) {
+            "查看 / 补齐待确认（$aiPendingCount 笔）"
+        } else {
+            "指定待确认方向（${pending.size} 笔）"
+        }
         binding.btnResolvePending.isEnabled = !busy
         binding.btnResolvePending.alpha = if (busy) 0.5f else 1f
-        val hasProblems = failures.isNotEmpty() || pending.isNotEmpty() ||
+        val hasProblems = failures.isNotEmpty() || pending.isNotEmpty() || aiPendingCount > 0 ||
             items.any { it.candidate.suspectedDuplicate && !it.selected }
         binding.btnShowImportProblems.visibility = if (hasProblems) View.VISIBLE else View.GONE
-        val problemCount = failures.size + pending.size +
+        val problemCount = failures.size + pending.size + aiPendingCount +
             items.count { it.candidate.suspectedDuplicate && !it.selected }
         binding.btnShowImportProblems.text = "查看未导入明细（$problemCount 条）"
 
@@ -509,6 +529,10 @@ class ImportPreviewFragment : Fragment() {
                 )
                 if (date == null) {
                     toast("日期格式不正确，请使用 2026-11-03 这类明确格式")
+                    return@setOnClickListener
+                }
+                if (date > todayStr()) {
+                    toast("日期不能晚于今天")
                     return@setOnClickListener
                 }
                 val cents = parseYuanToCents(b.editCandidateAmount.text?.toString().orEmpty())
@@ -623,6 +647,157 @@ class ImportPreviewFragment : Fragment() {
             .show()
     }
 
+    /** 待确认记录列表：每条保留原始原因，点击进入补齐/确认收支方向。 */
+    private fun showAiPendingList() {
+        if (importing || importDone || pendingAi.isEmpty()) return
+        val labels = pendingAi.map { p ->
+            val d = p.date.ifBlank { p.rawDate.ifBlank { "日期缺失" } }
+            val a = p.amount?.let { plainYuan(it) + " 元" } ?: p.rawAmount.ifBlank { "金额缺失" }
+            val k = when (p.kind) { "expense" -> "支出"; "income" -> "收入"; else -> "收支待定" }
+            val special = AiOcrParser.specialLabel(p.specialType).let { if (it.isBlank()) "" else " · $it" }
+            "第 ${p.sourceRow} 行 · $d · $a · $k$special\n${p.reason}"
+        }.toTypedArray()
+        AlertDialog.Builder(requireContext())
+            .setTitle("待确认记录（${pendingAi.size} 笔）")
+            .setItems(labels) { _, which ->
+                pendingAi.getOrNull(which)?.let { editAiPending(it) }
+            }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    /** 补齐待确认行的日期/金额/收支/分类/账户；通过校验后转为正常候选并重新查重。 */
+    private fun editAiPending(pendingRecord: AiPendingRecord) {
+        if (importing || importDone) return
+        val ctx = contextForImport ?: return
+        val b = DialogEditImportCandidateBinding.inflate(layoutInflater)
+        b.editCandidateDate.setText(pendingRecord.date.ifBlank { pendingRecord.rawDate })
+        b.editCandidateAmount.setText(pendingRecord.amount?.let { plainYuan(it) } ?: "")
+        b.editCandidateNote.setText(pendingRecord.note)
+
+        val kindLabels = arrayOf("请选择收支类型", "支出", "收入")
+        val kindIds = arrayOf("", "expense", "income")
+        b.editCandidateKind.adapter = ArrayAdapter(
+            requireContext(), android.R.layout.simple_spinner_item, kindLabels
+        ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        var kind = pendingRecord.kind.takeIf { it == "expense" || it == "income" } ?: ""
+        b.editCandidateKind.setSelection(when (kind) { "expense" -> 1; "income" -> 2; else -> 0 })
+
+        var categoryList: List<ImportCategoryRef> = emptyList()
+        val accountList = ctx.accounts
+
+        fun refreshCategories(preferredId: String?, preferredName: String?) {
+            if (kind.isEmpty()) {
+                categoryList = emptyList()
+                b.editCandidateCategory.adapter = ArrayAdapter(
+                    requireContext(), android.R.layout.simple_spinner_item, listOf("请先选择收支类型")
+                ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+                return
+            }
+            categoryList = ctx.categories.filter { it.kind == kind }
+            b.editCandidateCategory.adapter = ArrayAdapter(
+                requireContext(), android.R.layout.simple_spinner_item, categoryList.map { it.name }
+            ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+            var index = categoryList.indexOfFirst { it.id == preferredId }
+            if (index < 0 && !preferredName.isNullOrBlank()) {
+                index = categoryList.indexOfFirst { it.name.trim() == preferredName.trim() }
+            }
+            b.editCandidateCategory.setSelection(index.coerceAtLeast(0))
+        }
+        refreshCategories(pendingRecord.categoryId, pendingRecord.rawCategory)
+        b.editCandidateKind.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val next = kindIds.getOrNull(position).orEmpty()
+                if (next == kind) return
+                kind = next
+                refreshCategories(null, pendingRecord.rawCategory)
+            }
+
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+        }
+
+        b.editCandidateAccount.adapter = ArrayAdapter(
+            requireContext(), android.R.layout.simple_spinner_item, accountList.map { it.name }
+        ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        b.editCandidateAccount.setSelection(
+            accountList.indexOfFirst { it.id == pendingRecord.accountId }.coerceAtLeast(0)
+        )
+
+        val dialog = AlertDialog.Builder(requireContext())
+            .setTitle("补齐待确认记录（第 ${pendingRecord.sourceRow} 行）")
+            .setMessage("待确认原因：${pendingRecord.reason}")
+            .setView(b.root)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("确认并转为正常", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val date = BillImporter.normalizeDateOrNull(b.editCandidateDate.text?.toString().orEmpty())
+                if (date == null) {
+                    toast("日期格式不正确，请使用 2026-11-03 这类明确格式")
+                    return@setOnClickListener
+                }
+                if (date > todayStr()) {
+                    toast("日期不能晚于今天")
+                    return@setOnClickListener
+                }
+                val cents = parseYuanToCents(b.editCandidateAmount.text?.toString().orEmpty())
+                if (cents == null || cents <= 0L) {
+                    toast("金额必须大于 0，且最多两位小数")
+                    return@setOnClickListener
+                }
+                if (kind.isEmpty()) {
+                    toast("请选择明确的收支类型")
+                    return@setOnClickListener
+                }
+                val category = categoryList.getOrNull(b.editCandidateCategory.selectedItemPosition)
+                val account = accountList.getOrNull(b.editCandidateAccount.selectedItemPosition)
+                if (category == null || account == null) {
+                    toast("请选择有效的分类和账户")
+                    return@setOnClickListener
+                }
+                val note = b.editCandidateNote.text?.toString()?.trim().orEmpty()
+                val candidate = ImportCandidate(
+                    sourceRow = pendingRecord.sourceRow,
+                    date = date,
+                    kind = kind,
+                    amount = cents,
+                    categoryId = category.id,
+                    categoryName = category.name,
+                    accountId = account.id,
+                    accountName = account.name,
+                    note = note,
+                    suspectedDuplicate = false,
+                    merchant = pendingRecord.merchant,
+                    time = pendingRecord.time,
+                    specialType = "normal",
+                    accountHint = pendingRecord.aiAccountName,
+                    sourceSegment = pendingRecord.sourceSegment,
+                    uncertainFields = emptyList()
+                )
+                pendingAi.remove(pendingRecord)
+                items += PreviewItem(candidate, selected = false)
+                items.sortBy { it.candidate.sourceRow }
+                reevaluateAiDuplicates()
+                val target = items.firstOrNull { it.candidate.sourceRow == pendingRecord.sourceRow }
+                if (target != null && !target.candidate.suspectedDuplicate) {
+                    target.selected = true
+                    val chosen = BillImportSession.selectedSourceRows ?: mutableSetOf()
+                    chosen += pendingRecord.sourceRow
+                    BillImportSession.selectedSourceRows = chosen
+                }
+                refreshUi()
+                if (target?.candidate?.suspectedDuplicate == true) {
+                    toast("已通过校验并转为正常行；查重命中疑似重复，默认未勾选，可手动勾选")
+                } else {
+                    toast("已通过校验并转为正常行，可继续核对")
+                }
+                dialog.dismiss()
+            }
+        }
+        dialog.show()
+    }
+
     private fun chooseDirection(pendingItem: PendingDirection) {
         if (importing || importDone) return
         val labels = arrayOf("记为支出", "记为收入")
@@ -704,6 +879,7 @@ class ImportPreviewFragment : Fragment() {
         val skippedManual = items.count { !it.candidate.suspectedDuplicate && !it.selected }
         val failureSnapshot = failures.toList()
         val pendingSnapshot = pending.toList()
+        val pendingAiSnapshot = pendingAi.toList()
         val mode = "bill_import_${result?.format?.name?.lowercase() ?: "table"}"
         Thread {
             try {
@@ -722,7 +898,7 @@ class ImportPreviewFragment : Fragment() {
                         return@runOnUiThread
                     }
                     refreshUi()
-                    showReport(count, skippedDuplicates, skippedManual, failureSnapshot, pendingSnapshot)
+                    showReport(count, skippedDuplicates, skippedManual, failureSnapshot, pendingSnapshot, pendingAiSnapshot)
                 }
             } catch (e: Exception) {
                 val current = BillImportSession.failImport(revisionAtStart)
@@ -749,7 +925,8 @@ class ImportPreviewFragment : Fragment() {
         skippedDuplicates: Int,
         skippedManual: Int,
         failuresAtImport: List<ImportFailure>,
-        pendingAtImport: List<PendingDirection>
+        pendingAtImport: List<PendingDirection>,
+        pendingAiAtImport: List<AiPendingRecord> = emptyList()
     ) {
         val formatErrors = failuresAtImport.count { it.kind == ImportFailureKind.FORMAT }
         val categoryErrors = failuresAtImport.count { it.kind == ImportFailureKind.CATEGORY }
@@ -762,6 +939,9 @@ class ImportPreviewFragment : Fragment() {
             if (accountErrors > 0) append("账户未匹配（未导入）：$accountErrors 笔\n")
             if (pendingAtImport.isNotEmpty()) {
                 append("方向未指定（未导入）：${pendingAtImport.size} 笔\n")
+            }
+            if (pendingAiAtImport.isNotEmpty()) {
+                append("待确认（未补齐，未导入）：${pendingAiAtImport.size} 笔\n")
             }
             if (skippedManual > 0) append("手动取消勾选：$skippedManual 笔")
         }.trimEnd()
@@ -776,7 +956,8 @@ class ImportPreviewFragment : Fragment() {
                     buildProblemLines(
                         failuresAtImport,
                         pendingAtImport,
-                        items.filter { it.candidate.suspectedDuplicate && !it.selected }.map { it.candidate }
+                        items.filter { it.candidate.suspectedDuplicate && !it.selected }.map { it.candidate },
+                        pendingAiAtImport
                     )
                 )
             }
@@ -789,7 +970,8 @@ class ImportPreviewFragment : Fragment() {
             buildProblemLines(
                 failures,
                 pending,
-                items.filter { it.candidate.suspectedDuplicate && !it.selected }.map { it.candidate }
+                items.filter { it.candidate.suspectedDuplicate && !it.selected }.map { it.candidate },
+                pendingAi
             )
         )
     }
@@ -797,14 +979,27 @@ class ImportPreviewFragment : Fragment() {
     private fun buildProblemLines(
         failedRows: List<ImportFailure>,
         pendingRows: List<PendingDirection>,
-        skippedDuplicates: List<ImportCandidate>
+        skippedDuplicates: List<ImportCandidate>,
+        pendingAiRows: List<AiPendingRecord> = emptyList()
     ): List<String> {
         val lines = mutableListOf<String>()
         failedRows.sortedBy { it.sourceRow }.forEach {
-            lines += "第 ${it.sourceRow} 行 · ${it.kind.label}：${it.reason}"
+            val raw = if (it.rawFields.isEmpty()) "" else
+                " · 原始字段：" + it.rawFields.entries.joinToString("，") { (k, v) -> "$k=$v" }.take(600)
+            lines += "第 ${it.sourceRow} 行 · ${it.kind.label}：${it.reason}$raw"
         }
         pendingRows.sortedBy { it.sourceRow }.forEach {
             lines += "第 ${it.sourceRow} 行 · 方向待指定：收/支「${it.rawDirection}」"
+        }
+        pendingAiRows.sortedBy { it.sourceRow }.forEach {
+            val raw = listOfNotNull(
+                it.rawDate.takeIf { v -> v.isNotBlank() }?.let { v -> "原始日期=$v" },
+                it.rawAmount.takeIf { v -> v.isNotBlank() }?.let { v -> "原始金额=$v" },
+                it.rawKind.takeIf { v -> v.isNotBlank() }?.let { v -> "原始收支=$v" },
+                it.rawCategory.takeIf { v -> v.isNotBlank() }?.let { v -> "AI分类=$v" },
+                it.aiAccountName.takeIf { v -> v.isNotBlank() }?.let { v -> "AI账户参考=$v" }
+            ).joinToString("，")
+            lines += "第 ${it.sourceRow} 行 · 待确认：${it.reason}" + if (raw.isBlank()) "" else " · $raw"
         }
         skippedDuplicates.sortedBy { it.sourceRow }.forEach {
             val reason = it.duplicateReason
@@ -914,6 +1109,19 @@ private class ImportCandidateAdapter(
                 append(" · 第 ")
                 append(candidate.sourceRow)
                 append(" 行")
+                if (candidate.sourceSegment > 0) {
+                    append(" · 第 ")
+                    append(candidate.sourceSegment)
+                    append(" 段")
+                }
+                if (candidate.accountHint.isNotBlank()) {
+                    append(" · AI 账户参考：")
+                    append(candidate.accountHint)
+                }
+                if (candidate.specialType != "normal") {
+                    append(" · ")
+                    append(AiOcrParser.specialLabel(candidate.specialType))
+                }
                 if (candidate.duplicateReason.isNotBlank()) {
                     append(" · ")
                     append(candidate.duplicateReason)

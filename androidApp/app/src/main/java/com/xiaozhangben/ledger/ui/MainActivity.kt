@@ -1,7 +1,10 @@
 package com.xiaozhangben.ledger.ui
 
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
@@ -18,12 +21,17 @@ import androidx.activity.OnBackPressedCallback
 import androidx.fragment.app.Fragment
 import com.xiaozhangben.ledger.R
 import com.xiaozhangben.ledger.data.Ledger
+import com.xiaozhangben.ledger.data.RecurringRunResult
 import com.xiaozhangben.ledger.databinding.ActivityMainBinding
 import com.xiaozhangben.ledger.databinding.DialogAddActionBinding
+import com.xiaozhangben.ledger.databinding.DialogOcrConfirmBinding
 import com.xiaozhangben.ledger.util.AiConfig
 import com.xiaozhangben.ledger.util.AiConfigStore
 import com.xiaozhangben.ledger.util.AiImage
 import com.xiaozhangben.ledger.util.AiOcrParser
+import com.xiaozhangben.ledger.util.AiRecognitionManager
+import com.xiaozhangben.ledger.util.AiRecognitionState
+import com.xiaozhangben.ledger.util.AiRecognitionTask
 import com.xiaozhangben.ledger.util.AiService
 import com.xiaozhangben.ledger.util.AiTableFallback
 import com.xiaozhangben.ledger.util.AiTablePayload
@@ -36,10 +44,13 @@ import com.xiaozhangben.ledger.util.ImportAccountRef
 import com.xiaozhangben.ledger.util.ImportCategoryRef
 import com.xiaozhangben.ledger.util.ImportContext
 import com.xiaozhangben.ledger.util.ImportFormatException
+import com.xiaozhangben.ledger.util.InstalledAppVersion
 import com.xiaozhangben.ledger.util.SecretResult
 import com.xiaozhangben.ledger.util.SecureStore
 import com.xiaozhangben.ledger.util.TableParser
 import com.xiaozhangben.ledger.util.UpdateInstaller
+import com.xiaozhangben.ledger.util.UpdateCenter
+import com.xiaozhangben.ledger.util.UpdateCheckSnapshot
 import com.xiaozhangben.ledger.util.UpdateManifest
 import com.xiaozhangben.ledger.util.UpdateManifestCodec
 import com.xiaozhangben.ledger.util.UpdateNet
@@ -47,6 +58,7 @@ import com.xiaozhangben.ledger.util.UpdateSourceStore
 import com.xiaozhangben.ledger.util.backupFileName
 import com.xiaozhangben.ledger.util.fmtDateTime
 import com.xiaozhangben.ledger.util.nowIso
+import com.xiaozhangben.ledger.util.todayStr
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlinx.serialization.json.JsonElement
@@ -69,6 +81,10 @@ class MainActivity : AppCompatActivity() {
         /** 每次进程冷启动只自动检查一次；Activity 重建不重复联网。 */
         @Volatile
         private var startupUpdateChecked = false
+
+        /** 每次进程冷启动只自动弹一次“发现新版本”，旋转屏幕不重复弹。 */
+        @Volatile
+        private var startupUpdatePrompted = false
     }
 
     private data class AiAccess(val config: AiConfig, val key: String)
@@ -89,6 +105,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var importFragment: ImportPreviewFragment
     private lateinit var aiSettingsFragment: AiSettingsFragment
     private lateinit var updateFragment: UpdateFragment
+    private lateinit var recurringFragment: RecurringRulesFragment
 
     private var inSubPage = false
     private var subPageTitle = ""
@@ -110,11 +127,43 @@ class MainActivity : AppCompatActivity() {
     private var pendingExportEncrypted = false
     private var pendingCameraUri: Uri? = null
     private var pendingCameraFile: File? = null
+    private var announcementShowing = false
+    private var firstFrameReady = false
+    private var ocrProgressDialog: AlertDialog? = null
+    private var ocrConfirmDialog: AlertDialog? = null
+    private var ocrProgressTaskId: String? = null
+    private var ocrConfirmTaskId: String? = null
+    private var ocrFailureTaskId: String? = null
+    private val ocrTaskListener: (AiRecognitionTask?) -> Unit = { task ->
+        if (!isFinishing && !isDestroyed) renderOcrTask(task)
+    }
+    private var lastRecurringRunDate: String? = null
+    private var pendingRecurringMessage: String? = null
+    private var dateReceiverRegistered = false
+    private val dateChangeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            runRecurringIfDateChanged()
+        }
+    }
+    private val updateListener: (UpdateCheckSnapshot) -> Unit = { snapshot ->
+        if (firstFrameReady && !isFinishing && !isDestroyed) maybePromptStartupUpdate(snapshot)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AiRecognitionManager.cleanupStaleCacheOnProcessStart(applicationContext)
         Ledger.init(applicationContext)
+        // 冷启动、Ledger 就绪后执行一次每月自动记账（事务提交后才做自动备份）。
+        val startupRecurring = runCatching { Ledger.runRecurringRules() }.getOrNull()
+        lastRecurringRunDate = todayStr()
+        pendingRecurringMessage = startupRecurring?.let { recurringNotice(it) }
+        // 进程启动后立刻在后台线程取清单：不等布局完成，也不再延迟 800ms。
+        startStartupUpdateCheckIfNeeded()
         UpdateInstaller.cleanStartupCache(applicationContext)
+        if (savedInstanceState != null) {
+            pendingCameraUri = savedInstanceState.getString("pendingCameraUri")?.let { Uri.parse(it) }
+            pendingCameraFile = savedInstanceState.getString("pendingCameraFile")?.let { File(it) }
+        }
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
         binding.toolbar.setNavigationOnClickListener {
@@ -145,6 +194,7 @@ class MainActivity : AppCompatActivity() {
             importFragment = ImportPreviewFragment()
             aiSettingsFragment = AiSettingsFragment()
             updateFragment = UpdateFragment()
+            recurringFragment = RecurringRulesFragment()
             supportFragmentManager.beginTransaction()
                 .add(R.id.fragmentContainer, homeFragment, "home")
                 .add(R.id.fragmentContainer, billsFragment, "bills")
@@ -161,6 +211,7 @@ class MainActivity : AppCompatActivity() {
                 .add(R.id.fragmentContainer, importFragment, "importPage")
                 .add(R.id.fragmentContainer, aiSettingsFragment, "aiPage")
                 .add(R.id.fragmentContainer, updateFragment, "updatePage")
+                .add(R.id.fragmentContainer, recurringFragment, "recurringPage")
                 .hide(billsFragment)
                 .hide(addFragment)
                 .hide(statsFragment)
@@ -175,6 +226,7 @@ class MainActivity : AppCompatActivity() {
                 .hide(importFragment)
                 .hide(aiSettingsFragment)
                 .hide(updateFragment)
+                .hide(recurringFragment)
                 .commit()
         } else {
             homeFragment = supportFragmentManager.findFragmentByTag("home") as HomeFragment
@@ -192,6 +244,7 @@ class MainActivity : AppCompatActivity() {
             importFragment = supportFragmentManager.findFragmentByTag("importPage") as ImportPreviewFragment
             aiSettingsFragment = supportFragmentManager.findFragmentByTag("aiPage") as AiSettingsFragment
             updateFragment = supportFragmentManager.findFragmentByTag("updatePage") as UpdateFragment
+            recurringFragment = supportFragmentManager.findFragmentByTag("recurringPage") as RecurringRulesFragment
         }
 
         binding.tabHome.setOnClickListener { selectTab(Tab.HOME) }
@@ -223,9 +276,75 @@ class MainActivity : AppCompatActivity() {
         // 等首帧布局完成后再弹公告，避免在 onCreate 里直接 show 时窗口 token 尚未就绪。
         binding.root.post {
             if (isFinishing || isDestroyed) return@post
-            // 刚更新完先弹“本次更新内容”；公告关掉后再做更新检查，避免两个弹窗叠在一起。
-            if (!maybeShowWhatsNew()) scheduleStartupUpdateCheck()
+            firstFrameReady = true
+            // 首帧后再监听识别会话，避免在 onCreate 里直接 show 弹窗（窗口 token 尚未就绪）。
+            AiRecognitionManager.addListener(ocrTaskListener)
+            // 更新检查已在后台进行；先弹“本次更新内容”，公告关掉后再弹“发现新版本”。
+            if (!maybeShowWhatsNew()) maybePromptStartupUpdate(UpdateCenter.snapshot())
+            pendingRecurringMessage?.let {
+                pendingRecurringMessage = null
+                toast(it)
+            }
         }
+        UpdateCenter.addListener(updateListener)
+    }
+
+    override fun onDestroy() {
+        UpdateCenter.removeListener(updateListener)
+        AiRecognitionManager.removeListener(ocrTaskListener)
+        ocrProgressDialog?.dismiss()
+        ocrConfirmDialog?.dismiss()
+        super.onDestroy()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        registerDateChangeReceiver()
+        runRecurringIfDateChanged()
+    }
+
+    override fun onPause() {
+        if (dateReceiverRegistered) {
+            unregisterReceiver(dateChangeReceiver)
+            dateReceiverRegistered = false
+        }
+        super.onPause()
+    }
+
+    private fun registerDateChangeReceiver() {
+        if (dateReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_DATE_CHANGED)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        ContextCompat.registerReceiver(this, dateChangeReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        dateReceiverRegistered = true
+    }
+
+    /** 从后台回到前台（或系统日期/时区变化）时，只有本地日期变了才再执行一次。 */
+    private fun runRecurringIfDateChanged() {
+        val today = todayStr()
+        if (lastRecurringRunDate == today) return
+        lastRecurringRunDate = today
+        val result = runCatching { Ledger.runRecurringRules(today) }.getOrNull()
+        if (result == null) {
+            toast("每月自动记账执行失败")
+            return
+        }
+        val notice = recurringNotice(result)
+        if (result.generated > 0) refreshAll()
+        if (notice != null) toast(notice)
+    }
+
+    private fun recurringNotice(result: RecurringRunResult): String? {
+        val parts = mutableListOf<String>()
+        if (result.generated > 0) parts += "已自动记账 ${result.generated} 笔"
+        if (!result.backupOk) parts += "流水已保存，但自动备份失败（不会重复生成）"
+        if (result.errors.isNotEmpty()) parts += result.errors.first()
+        if (result.hasMore) parts += "仍有更早到期月份，将在下次启动继续补记"
+        if (result.needsFix.isNotEmpty()) parts += "${result.needsFix.size} 条规则需修正"
+        return parts.takeIf { it.isNotEmpty() }?.joinToString("；")
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -234,6 +353,8 @@ class MainActivity : AppCompatActivity() {
         outState.putBoolean("inSubPage", inSubPage)
         outState.putString("subPageTitle", subPageTitle)
         outState.putString("subPageTag", subPageTag)
+        outState.putString("pendingCameraUri", pendingCameraUri?.toString())
+        outState.putString("pendingCameraFile", pendingCameraFile?.absolutePath)
         super.onSaveInstanceState(outState)
     }
 
@@ -245,7 +366,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun selectTab(tab: Tab) {
         if (inSubPage && subPageTag == "updatePage" && updateFragment.isTransferRunning()) {
-            toast("更新正在检查或下载，请稍候")
+            toast("更新正在下载，请稍候")
             return
         }
         if (inSubPage && subPageTag == "importPage" && importFragment.isImportRunning()) {
@@ -367,6 +488,7 @@ class MainActivity : AppCompatActivity() {
         "importPage" -> importFragment
         "aiPage" -> aiSettingsFragment
         "updatePage" -> updateFragment
+        "recurringPage" -> recurringFragment
         else -> null
     }
 
@@ -380,6 +502,7 @@ class MainActivity : AppCompatActivity() {
         "importPage" -> "导入账单"
         "aiPage" -> "AI 接口设置"
         "updatePage" -> "检查更新"
+        "recurringPage" -> "每月自动记账"
         else -> "账户管理"
     }
 
@@ -395,10 +518,11 @@ class MainActivity : AppCompatActivity() {
     }
     fun openAiSettings() = openSubPage(aiSettingsFragment, "AI 接口设置", "aiPage")
     fun openUpdatePage() = openSubPage(updateFragment, "检查更新", "updatePage")
+    fun openRecurringRules() = openSubPage(recurringFragment, "每月自动记账", "recurringPage")
 
     private fun requestCloseSubPage() {
         if (subPageTag == "updatePage" && updateFragment.isTransferRunning()) {
-            toast("更新正在检查或下载，请稍候")
+            toast("更新正在下载，请稍候")
             return
         }
         if (subPageTag == "importPage" && importFragment.isImportRunning()) {
@@ -450,6 +574,7 @@ class MainActivity : AppCompatActivity() {
             .hide(importFragment)
             .hide(aiSettingsFragment)
             .hide(updateFragment)
+            .hide(recurringFragment)
             .show(target)
             .commit()
     }
@@ -496,6 +621,7 @@ class MainActivity : AppCompatActivity() {
         bookManageFragment.refresh()
         backupFragment.refresh()
         budgetFragment.refresh()
+        recurringFragment.refresh()
         if (!inSubPage) {
             if (currentTab == Tab.ADD) applyAddToolbar() else applyMainToolbar()
         }
@@ -563,7 +689,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun ensureAddActionAllowed(): Boolean {
         if (inSubPage && subPageTag == "updatePage" && updateFragment.isTransferRunning()) {
-            toast("更新正在检查或下载，请稍候")
+            toast("更新正在下载，请稍候")
             return false
         }
         if (inSubPage && subPageTag == "importPage" && importFragment.isImportRunning()) {
@@ -621,48 +747,50 @@ class MainActivity : AppCompatActivity() {
             }
             .setPositiveButton("知道了", null)
             .create()
-        // 公告关掉后再做本次冷启动的更新检查，避免两个弹窗叠在一起；
-        // 如果用户直接去看日志，本次就先不检查，下次冷启动照常检查。
+        announcementShowing = true
+        // 检查在后台照常进行；公告关掉后再决定是否弹“发现新版本”，避免两个弹窗叠加。
         dialog.setOnDismissListener {
-            if (!openedChangelog) scheduleStartupUpdateCheck()
+            announcementShowing = false
+            if (!openedChangelog) maybePromptStartupUpdate(UpdateCenter.snapshot())
         }
         dialog.show()
     }
 
-    private fun scheduleStartupUpdateCheck() {
+    private fun startStartupUpdateCheckIfNeeded() {
         if (startupUpdateChecked) return
         startupUpdateChecked = true
-        binding.root.postDelayed({
-            if (isFinishing || isDestroyed) return@postDelayed
+        try {
             val current = AppVersion.read(this)
-            val sourceUrl = UpdateSourceStore.load()
-            Thread {
-                try {
-                    val manifest = UpdateNet.fetch(sourceUrl)
-                    if (!UpdateManifestCodec.isNewer(manifest, current.versionCode)) return@Thread
-                    val size = runCatching { UpdateNet.headSize(manifest.downloadUrl) }.getOrNull()
-                    runOnUiThread {
-                        if (isFinishing || isDestroyed) return@runOnUiThread
-                        showStartupUpdateDialog(manifest, size, current)
-                    }
-                } catch (_: Exception) {
-                    // 冷启动自动检查失败时静默；用户仍可打开“检查更新”查看具体错误。
-                }
-            }.start()
-        }, 800L)
+            UpdateCenter.startCheck(UpdateSourceStore.load(), current.versionCode)
+        } catch (_: Exception) {
+            // 冷启动自动检查失败时静默；用户仍可打开“检查更新”查看具体错误。
+        }
+    }
+
+    /** 只负责弹出已缓存的“发现新版本”；检查本身无论公告是否在弹都已在后台进行。 */
+    private fun maybePromptStartupUpdate(snapshot: UpdateCheckSnapshot) {
+        // 检查更新页自己负责展示新版本弹窗（并允许排队下载）；这里再弹会叠出第二层“发现新版本”。
+        if (inSubPage && subPageTag == "updatePage") return
+        if (startupUpdatePrompted || announcementShowing || isFinishing || isDestroyed) return
+        val record = snapshot.lastGood ?: return
+        if (!record.isNewVersion) return
+        val manifest = record.manifest ?: return
+        val current = AppVersion.read(this)
+        if (!UpdateManifestCodec.isNewer(manifest, current.versionCode)) return
+        startupUpdatePrompted = true
+        showStartupUpdateDialog(manifest, current)
     }
 
     private fun showStartupUpdateDialog(
         manifest: UpdateManifest,
-        size: Long?,
-        current: com.xiaozhangben.ledger.util.InstalledAppVersion
+        current: InstalledAppVersion
     ) {
         val message = buildString {
             append("新版本：").append(manifest.versionName)
                 .append("（versionCode ").append(manifest.versionCode).append("）\n")
             append("当前版本：").append(current.versionName)
                 .append("（").append(current.versionCode).append("）\n")
-            append("安装包大小：").append(UpdateManifestCodec.formatBytes(size)).append("\n\n")
+            append("安装包大小：").append(UpdateManifestCodec.formatBytes(manifest.size)).append("\n\n")
             append("更新说明：\n")
             append(manifest.notes.take(4000).ifBlank { "无" })
         }
@@ -736,6 +864,11 @@ class MainActivity : AppCompatActivity() {
     /* ---------- AI 截图识别 ---------- */
 
     fun startAiOcr() {
+        val activeTask = AiRecognitionManager.snapshot()
+        if (activeTask != null && !activeTask.isTerminal) {
+            toast("已有识别任务正在进行，请先完成或取消")
+            return
+        }
         if (resolveAiAccess() == null) return
         val options = arrayOf("从相册选择", "拍照")
         AlertDialog.Builder(this)
@@ -811,78 +944,180 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun prepareOcrImage(uri: Uri, cleanupFile: File? = null) {
+    /** 图片读取/压缩在 AiRecognitionManager 的后台线程进行；相机临时文件在终态前不删除。 */
+    private fun startOcrPreparation(uri: Uri, cleanupFile: File? = null) {
         val access = resolveAiAccess()
         if (access == null) {
             cleanupFile?.delete()
             return
         }
-        toast("正在压缩图片…")
-        Thread {
-            try {
-                val base64 = AiImage.compressToJpegBase64(this, uri)
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    confirmOcrUpload(base64, access)
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    toast("图片处理失败：${e.message ?: e.javaClass.simpleName}")
-                }
-            } finally {
-                cleanupFile?.delete()
-            }
-        }.start()
+        AiRecognitionManager.startPrepare(applicationContext, uri, cleanupFile?.absolutePath)
     }
 
-    private fun confirmOcrUpload(jpegBase64: String, access: AiAccess) {
-        val provider = access.config.providerName
-        val message = "本次识别会把账单截图上传至你配置的 AI 服务商（$provider）。\n" +
-            "截图包含金额、商户、时间等信息，请确认你信任该服务商。\n" +
-            "识别结果可能不准确，请在下一步逐条核对。API 费用由你自行承担。"
-        AlertDialog.Builder(this)
-            .setTitle("上传前确认")
-            .setMessage(message)
-            .setNegativeButton("取消", null)
-            .setPositiveButton("确认上传并识别") { _, _ ->
-                runOcrRecognition(jpegBase64, access)
+    /** 会话状态每次变化都在主线程回调到这里；Activity 重建后自动重挂当前任务/结果。 */
+    private fun renderOcrTask(task: AiRecognitionTask?) {
+        if (task == null) {
+            dismissOcrProgress()
+            dismissOcrConfirm()
+            return
+        }
+        when (task.state) {
+            AiRecognitionState.COMPRESSING -> {
+                dismissOcrConfirm()
+                showOcrProgress(task.taskId, "正在读取并压缩图片…")
             }
-            .show()
-    }
-
-    private fun runOcrRecognition(jpegBase64: String, access: AiAccess) {
-        val progress = AlertDialog.Builder(this)
-            .setMessage("正在上传并识别…")
-            .setCancelable(false)
-            .create()
-        progress.show()
-        val importContext = buildBillImportContext()
-        Thread {
-            try {
-                val content = AiService.recognizeImage(
-                    access.config, access.key, jpegBase64
-                )
-                val parsed = AiOcrParser.parse(content, importContext)
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    progress.dismiss()
-                    BillImportSession.set(parsed)
+            AiRecognitionState.AWAITING_CONFIRM -> {
+                dismissOcrProgress()
+                if (ocrConfirmTaskId != task.taskId) showOcrConfirm(task)
+            }
+            AiRecognitionState.UPLOADING -> {
+                dismissOcrConfirm()
+                showOcrProgress(task.taskId, "正在上传并识别…\n视觉模型读取最长约 120 秒，可随时取消")
+            }
+            AiRecognitionState.PARSING -> {
+                dismissOcrConfirm()
+                showOcrProgress(task.taskId, "正在解析识别结果…")
+            }
+            AiRecognitionState.SUCCESS -> {
+                dismissOcrProgress()
+                dismissOcrConfirm()
+                // 下一帧再取走结果并切页：确保 Fragment 事务与视图已就绪，且重建期间结果不丢。
+                binding.root.post {
+                    if (isFinishing || isDestroyed) return@post
+                    val now = AiRecognitionManager.snapshot()
+                    if (now?.taskId != task.taskId || now.state != AiRecognitionState.SUCCESS) return@post
+                    val result = AiRecognitionManager.consumeSuccess(task.taskId) ?: return@post
+                    BillImportSession.set(result)
                     openSubPage(importFragment, "核对 AI 识别结果", "importPage")
                     importFragment.loadSession()
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    progress.dismiss()
-                    AlertDialog.Builder(this)
-                        .setTitle("AI 识别失败")
-                        .setMessage(e.message ?: e.javaClass.simpleName)
-                        .setPositiveButton("知道了", null)
-                        .show()
+                    binding.root.post { importFragment.loadSession() }
                 }
             }
-        }.start()
+            AiRecognitionState.FAILED -> {
+                dismissOcrProgress()
+                dismissOcrConfirm()
+                if (ocrFailureTaskId != task.taskId) {
+                    ocrFailureTaskId = task.taskId
+                    showOcrFailure(task)
+                }
+            }
+            AiRecognitionState.CANCELLED -> {
+                dismissOcrProgress()
+                dismissOcrConfirm()
+                if (ocrFailureTaskId != task.taskId) {
+                    ocrFailureTaskId = task.taskId
+                    toast("已取消识别，未上传或已断开请求")
+                }
+                AiRecognitionManager.acknowledge(task.taskId)
+            }
+        }
+    }
+
+    private fun showOcrProgress(taskId: String, message: String) {
+        val existing = ocrProgressDialog
+        if (existing?.isShowing == true && ocrProgressTaskId == taskId) {
+            existing.setMessage(message)
+            return
+        }
+        existing?.dismiss()
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("AI 识别")
+            .setMessage(message)
+            .setCancelable(false)
+            .setNegativeButton("取消识别") { _, _ -> AiRecognitionManager.cancel(taskId) }
+            .create()
+        dialog.setOnDismissListener { if (ocrProgressDialog === dialog) ocrProgressDialog = null }
+        ocrProgressDialog = dialog
+        ocrProgressTaskId = taskId
+        dialog.show()
+    }
+
+    private fun dismissOcrProgress() {
+        ocrProgressDialog?.dismiss()
+        ocrProgressDialog = null
+        ocrProgressTaskId = null
+    }
+
+    private fun dismissOcrConfirm() {
+        ocrConfirmDialog?.dismiss()
+        ocrConfirmDialog = null
+        ocrConfirmTaskId = null
+    }
+
+    /** 上传前确认：保留原有服务商/数据/费用说明，并增加缩略图、分辨率、大小、分段信息。 */
+    private fun showOcrConfirm(task: AiRecognitionTask) {
+        val prepared = task.prepared ?: return
+        val access = resolveAiAccess()
+        if (access == null) {
+            AiRecognitionManager.cancel(task.taskId)
+            return
+        }
+        val b = DialogOcrConfirmBinding.inflate(layoutInflater)
+        b.ocrPreviewImage.setImageBitmap(prepared.thumbnail)
+        val sizeText = UpdateManifestCodec.formatBytes(prepared.jpegBytes.toLong())
+        b.ocrPreviewMeta.text = "压缩后：${prepared.width} × ${prepared.height} px · JPEG $sizeText" +
+            "\n原图：${prepared.originalWidth} × ${prepared.originalHeight} px"
+        b.ocrPreviewSegments.text = prepared.segmentation.note
+        b.ocrPreviewNotice.text = "本次识别会把账单截图上传至你配置的 AI 服务商（${access.config.providerName}）。\n" +
+            "截图包含金额、商户、时间等信息，请确认你信任该服务商。\n" +
+            "识别结果可能不准确，请在下一步逐条核对。API 费用由你自行承担。"
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("上传前确认")
+            .setView(b.root)
+            .setCancelable(false)
+            .setNegativeButton("取消") { _, _ -> AiRecognitionManager.cancel(task.taskId) }
+            .setPositiveButton("确认上传并识别", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                if (!AiRecognitionManager.confirmAndRecognize(task.taskId, access.config, access.key)) {
+                    toast("当前识别任务已失效，请重新选择图片")
+                }
+                dialog.dismiss()
+            }
+        }
+        dialog.setOnDismissListener {
+            if (ocrConfirmDialog === dialog) {
+                ocrConfirmDialog = null
+                ocrConfirmTaskId = null
+            }
+        }
+        ocrConfirmDialog = dialog
+        ocrConfirmTaskId = task.taskId
+        dialog.show()
+    }
+
+    private fun showOcrFailure(task: AiRecognitionTask) {
+        val title = task.errorStage ?: "AI 识别失败"
+        val detail = task.errorMessage ?: "未知错误"
+        val message = if (task.retryable) {
+            "$detail\n\n可手动重试。重试会产生新的 AI 请求和可能的费用，不会自动无限重试。"
+        } else detail
+        val builder = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setNegativeButton("关闭") { _, _ -> acknowledgeOcrFailure(task.taskId) }
+        if (task.retryable) {
+            builder.setPositiveButton("重试") { _, _ ->
+                ocrFailureTaskId = null
+                val access = resolveAiAccess()
+                if (access == null) {
+                    AiRecognitionManager.acknowledge(task.taskId)
+                } else if (!AiRecognitionManager.retry(task.taskId, access.config, access.key)) {
+                    toast("无法重试，请重新选择图片")
+                }
+            }
+        } else {
+            builder.setPositiveButton("知道了") { _, _ -> acknowledgeOcrFailure(task.taskId) }
+        }
+        val dialog = builder.create()
+        dialog.setOnCancelListener { acknowledgeOcrFailure(task.taskId) }
+        dialog.show()
+    }
+
+    private fun acknowledgeOcrFailure(taskId: String) {
+        if (ocrFailureTaskId == taskId) ocrFailureTaskId = null
+        AiRecognitionManager.acknowledge(taskId)
     }
 
     private fun cleanupCameraFile() {
@@ -894,7 +1129,10 @@ class MainActivity : AppCompatActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != Activity.RESULT_OK) {
-            if (requestCode == REQ_AI_OCR_CAMERA) cleanupCameraFile()
+            if (requestCode == REQ_AI_OCR_CAMERA) {
+                cleanupCameraFile()
+                if (resultCode == Activity.RESULT_CANCELED) toast("已取消拍照")
+            }
             return
         }
         when (requestCode) {
@@ -920,8 +1158,12 @@ class MainActivity : AppCompatActivity() {
                 loadBillImportFile(uri)
             }
             REQ_AI_OCR_GALLERY -> {
-                val uri = data?.data ?: return
-                prepareOcrImage(uri)
+                val uri = data?.data
+                if (uri == null) {
+                    toast("未取得所选图片")
+                    return
+                }
+                startOcrPreparation(uri)
             }
             REQ_AI_OCR_CAMERA -> {
                 val uri = pendingCameraUri
@@ -933,7 +1175,31 @@ class MainActivity : AppCompatActivity() {
                     toast("未取得拍照文件")
                     return
                 }
-                prepareOcrImage(uri, file)
+                if (file != null) {
+                    if (!file.exists()) {
+                        toast("未取得拍照文件")
+                        return
+                    }
+                    if (!file.canRead()) {
+                        file.delete()
+                        toast("无法读取拍照文件，请重新拍照")
+                        return
+                    }
+                    if (file.length() <= 0L) {
+                        file.delete()
+                        toast("拍照文件为空，请重新拍照")
+                        return
+                    }
+                }
+                val readable = runCatching {
+                    contentResolver.openInputStream(uri)?.use { true } ?: false
+                }.getOrDefault(false)
+                if (!readable) {
+                    file?.delete()
+                    toast("无法读取拍照文件，请重新拍照")
+                    return
+                }
+                startOcrPreparation(uri, file)
             }
         }
     }

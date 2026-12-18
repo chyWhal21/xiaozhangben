@@ -11,6 +11,12 @@ object Ledger {
     var failSyncHistory = false
     val history = mutableListOf<SyncHistoryRow>()
     private val automatic = linkedMapOf<String, AutoBackupRow>()
+    private val settings = linkedMapOf<String, String>()
+
+    fun getSetting(key: String): String? = settings[key]
+    fun putSetting(key: String, value: String) { settings[key] = value }
+    fun quickTemplatesSettingJson(): String? = settings["quickTemplates"]
+    fun recurringRulesSettingJson(): String? = settings["recurringRules"]
 
     fun deviceId(): String = "test-device"
     fun defaultBook(): LedgerBook? = books.find { it.isDefault } ?: books.firstOrNull()

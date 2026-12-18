@@ -58,6 +58,11 @@ object AiService {
 
     private val json = Json { ignoreUnknownKeys = true }
 
+    /** AI 视觉请求：连接短超时，读超时放宽到 120 秒，上传阶段单独 60 秒看门狗，可取消。 */
+    const val AI_CONNECT_TIMEOUT_MS = 10_000
+    const val AI_READ_TIMEOUT_MS = 120_000
+    const val AI_UPLOAD_TIMEOUT_MS = 60_000
+
     fun testConnection(config: AiConfig, apiKey: String) {
         validateAiConfig(config)?.let { throw IllegalArgumentException(it) }
         if (apiKey.isBlank()) throw IllegalArgumentException("请先填写 API Key")
@@ -67,12 +72,22 @@ object AiService {
         )
     }
 
-    fun recognizeImage(config: AiConfig, apiKey: String, jpegBase64: String): String {
+    fun recognizeImage(
+        config: AiConfig,
+        apiKey: String,
+        jpegBase64: String,
+        recognitionDate: String = todayStr(),
+        categories: List<ImportCategoryRef> = emptyList(),
+        segment: Int = 0,
+        totalSegments: Int = 1,
+        cancellation: HttpCallControl? = null
+    ): String {
         validateRequest(config, apiKey)
+        if (cancellation?.isCancelled == true) throw HttpException(HttpErrorKind.CANCELLED, "请求已取消")
         val userContent = buildJsonArray {
             addJsonObject {
                 put("type", "text")
-                put("text", OCR_INSTRUCTION)
+                put("text", ocrInstruction(recognitionDate, segment, totalSegments))
             }
             addJsonObject {
                 put("type", "image_url")
@@ -81,7 +96,13 @@ object AiService {
                 }
             }
         }
-        return chat(config, apiKey, OCR_SYSTEM_PROMPT, userContent)
+        val systemPrompt = ocrSystemPrompt(recognitionDate, categories, segment, totalSegments)
+        return chat(
+            config, apiKey, systemPrompt, userContent,
+            readTimeoutMs = AI_READ_TIMEOUT_MS,
+            uploadTimeoutMs = AI_UPLOAD_TIMEOUT_MS,
+            cancellation = cancellation
+        )
     }
 
     fun mapTableColumns(
@@ -109,8 +130,11 @@ object AiService {
         }
         val start = value.indexOf('{')
         val end = value.lastIndexOf('}')
-        if (start < 0 || end <= start) throw IllegalArgumentException("AI 返回内容不是 JSON")
-        return value.substring(start, end + 1)
+        if (start >= 0 && end > start) return value.substring(start, end + 1)
+        val arrayStart = value.indexOf('[')
+        val arrayEnd = value.lastIndexOf(']')
+        if (arrayStart >= 0 && arrayEnd > arrayStart) return value.substring(arrayStart, arrayEnd + 1)
+        throw IllegalArgumentException("AI 返回内容不是 JSON")
     }
 
     private fun validateRequest(config: AiConfig, apiKey: String) {
@@ -122,7 +146,10 @@ object AiService {
         config: AiConfig,
         apiKey: String,
         systemPrompt: String,
-        userContent: JsonElement
+        userContent: JsonElement,
+        readTimeoutMs: Int = HttpDefaults.READ_TIMEOUT_MS,
+        uploadTimeoutMs: Int = 0,
+        cancellation: HttpCallControl? = null
     ): String {
         val body = buildJsonObject {
             put("model", config.model.trim())
@@ -144,7 +171,11 @@ object AiService {
                 "Authorization" to "Bearer $apiKey",
                 "Content-Type" to "application/json; charset=utf-8"
             ),
-            body = body.toString()
+            body = body.toString(),
+            timeoutMs = AI_CONNECT_TIMEOUT_MS,
+            readTimeoutMs = readTimeoutMs,
+            uploadTimeoutMs = uploadTimeoutMs,
+            cancellation = cancellation
         )
         return parseContent(response)
     }
@@ -184,14 +215,46 @@ object AiService {
     private fun endpoint(baseUrl: String, path: String): String =
         baseUrl.trim().trimEnd('/') + "/" + path.trimStart('/')
 
-    private const val OCR_SYSTEM_PROMPT =
-        "你是账单截图识别助手。只输出严格 JSON，不要 Markdown，不要解释。格式：" +
-            "{\"transactions\":[{\"date\":\"YYYY-MM-DD\",\"amount\":126.10," +
-            "\"kind\":\"expense\",\"merchant\":\"商户或备注\",\"suggestCategory\":\"购物\"}]}。" +
-            "amount 必须是正数，不得猜测；date 必须来自截图。无法确定的记录不要输出。支出用 expense，收入用 income。"
+    /** 视觉识别系统提示词：固定识别日期、本地分类、结构化字段与“不确定就留空并标记”。 */
+    fun ocrSystemPrompt(
+        recognitionDate: String,
+        categories: List<ImportCategoryRef>,
+        segment: Int = 0,
+        totalSegments: Int = 1
+    ): String {
+        val expense = categories.filter { it.kind == "expense" }.map { it.name }.distinct()
+        val income = categories.filter { it.kind == "income" }.map { it.name }.distinct()
+        val segmentLine = if (totalSegments > 1 && segment > 0) {
+            "这是长截图分段识别的第 $segment / $totalSegments 段；只提取本段图中可辨认的交易，不要重复输出其他段，本段边缘被截断看不全的交易也照常保留并标记不确定字段。"
+        } else ""
+        return buildString {
+            append("你是账单截图识别助手。只输出严格 JSON，不要 Markdown，不要解释。")
+            append("格式：{\"transactions\":[{")
+            append("\"date\":\"YYYY-MM-DD 或空串\",\"time\":\"HH:mm 或空串\",\"amount\":正数,\"rawAmount\":\"原始金额字符串\",")
+            append("\"rawDate\":\"原始日期文本\",\"kind\":\"expense/income/unknown\",")
+            append("\"specialType\":\"normal/refund/reversal/unknown\",\"merchant\":\"商户或交易对方\",")
+            append("\"note\":\"备注或商品说明\",\"suggestCategory\":\"本地分类名\",\"account\":\"截图里的支付账户，仅作参考\",")
+            append("\"uncertainFields\":[\"date\",\"amount\",\"kind\"]}]}。\n")
+            append("识别日期 recognitionDate=$recognitionDate（同一次识别的全部分段共用）。\n")
+            append("本地支出分类：").append(if (expense.isEmpty()) "（未提供）" else expense.joinToString("、")).append("。\n")
+            append("本地收入分类：").append(if (income.isEmpty()) "（未提供）" else income.joinToString("、")).append("。\n")
+            append("要求：\n")
+            append("1. 尽量识别所有可辨认交易，不因某个字段不明确就整条丢弃；不确定的字段留空/标记并写入 uncertainFields，不能编造。\n")
+            append("2. 金额统一输出正数；原始正负号只写入 rawAmount 作辅助证据，不能只凭正负号猜收支。\n")
+            append("3. 日期分组标题下的行继承该分组日期。只有月日没有年份时，结合截图内其他日期推断并输出完整日期；无法可靠确定年份时 date 留空、rawDate 保留原文、uncertainFields 含 date，绝不擅自补当前年份。\n")
+            append("4. 截图写“今天/昨天”时，先看截图内部日期分组、账单周期和相邻交易日期判断上下文；只有上下文明确指向当前账单日期时才结合 recognitionDate 换算。若像历史截图且缺可靠锚点，不要机械换算：date 留空并在 uncertainFields 写 date。\n")
+            append("5. 收支优先看截图文字/交易类型（支出/收入/收款/付款等）。无法判断时 kind 用 unknown 并写入 uncertainFields。refund/reversal 等退回、撤销、冲正用 specialType 单独标记，kind 可为 unknown。\n")
+            append("6. 分类优先从上面本地分类中选择并原样输出名称，不能创造新分类；不确定可留空。\n")
+            append("7. account 只填截图里显示的支付方式/账户名供参考，不要决定最终入账账户。\n")
+            append("8. 不要把账单余额、账户余额、累计金额、日期标题、支付渠道当成交易。不要输出 confidence。\n")
+            if (segmentLine.isNotBlank()) append(segmentLine).append('\n')
+        }
+    }
 
-    private const val OCR_INSTRUCTION =
-        "识别这张账单截图中的所有交易，严格按系统要求的 JSON 返回。不要编造看不到的字段。"
+    private fun ocrInstruction(recognitionDate: String, segment: Int, totalSegments: Int): String =
+        "识别这张账单截图中的所有交易，严格按系统要求的 JSON 返回。识别日期是 $recognitionDate。" +
+            (if (totalSegments > 1 && segment > 0) "本图是第 $segment/$totalSegments 段，只提取本段可见交易。" else "") +
+            "不确定的字段留空并写入 uncertainFields，不要编造，也不要整条丢弃。"
 
     private const val TABLE_MAPPING_SYSTEM_PROMPT =
         "你是表格列映射助手。只输出严格 JSON，不要 Markdown，不要解释。"
@@ -202,4 +265,8 @@ object AiService {
             "\"category\":3,\"note\":4,\"account\":5}\n" +
             "date/金额/收支列必须存在；分类、备注、账户找不到时填 null。" +
             "方向列应表示支出/收入，不能是交易类型描述。headerRow 是表头所在行号。"
+}
+
+private object HttpDefaults {
+    const val READ_TIMEOUT_MS = 30_000
 }

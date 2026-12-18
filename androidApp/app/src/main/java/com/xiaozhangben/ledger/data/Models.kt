@@ -113,7 +113,41 @@ val PRESET_CATEGORIES = listOf(
 )
 
 @Serializable
-data class Template(val n: String, val a: Long)
+data class Template(val n: String, val a: Long, /** 分类 ID；旧 JSON 没有 c 时默认为空串。 */ val c: String = "")
+
+/** 每月自动记账规则；存于 settings 的 recurringRules JSON 数组，不新增数据库表。 */
+@Serializable
+data class RecurringRule(
+    val id: String,
+    val kind: String,
+    val amount: Long,
+    val categoryId: String,
+    val accountId: String,
+    val ledgerId: String,
+    val note: String = "",
+    val day: Int,
+    val enabled: Boolean = true,
+    val startMonth: String,
+    val activeFromMonth: String,
+    val lastGeneratedMonth: String = ""
+)
+
+/** 快捷项显式保存的分类是否失效（不存在或收支类型已变）；预设/旧模板 c 为空不算失效。 */
+fun templateCategoryInvalid(t: Template, kind: String, categories: List<Category>): Boolean =
+    t.c.isNotBlank() && categories.none { it.id == t.c && it.kind == kind }
+
+/**
+ * 点击/展示快捷项时解析分类：
+ * 1) c 存在且 kind 相符 → 用它；2) 否则沿用 TEMPLATE_CATEGORY 名称映射；
+ * 3) 都没有 → null（点击时保留用户当前分类，不强行覆盖）。
+ */
+fun resolveTemplateCategory(t: Template, kind: String, categories: List<Category>): Category? {
+    if (t.c.isNotBlank()) {
+        categories.firstOrNull { it.id == t.c && it.kind == kind }?.let { return it }
+    }
+    val mappedName = TEMPLATE_CATEGORY[t.n] ?: return null
+    return categories.firstOrNull { it.kind == kind && it.name == mappedName }
+}
 
 /*
  * 快捷填入模板 → 默认分类 的对应关系。

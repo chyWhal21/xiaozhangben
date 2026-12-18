@@ -11,6 +11,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -29,14 +30,18 @@ object Backup {
     const val APP_TAG = "xiaozhangben"
     const val MAX_AUTO_BACKUPS = 5
 
-    private val json = Json { encodeDefaults = true }
+    private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
 
     @Serializable
     data class DataPayload(
         val accounts: List<Account>,
         val categories: List<Category>,
         val transactions: List<Transaction>,
-        val books: List<LedgerBook> = emptyList()
+        val books: List<LedgerBook> = emptyList(),
+        /** v6.0.2 可选字段：settings.quickTemplates 的 JSON；旧备份缺失时为 null。 */
+        val quickTemplates: JsonElement? = null,
+        /** v6.0.2 可选字段：settings.recurringRules 的 JSON；旧备份缺失时为 null。 */
+        val recurringRules: JsonElement? = null
     )
 
     @Serializable
@@ -72,11 +77,21 @@ object Backup {
 
     /* ---------- 导出 ---------- */
 
-    fun dataJson(): String =
-        json.encodeToString(
+    fun dataJson(): String {
+        val templates = Ledger.quickTemplatesSettingJson()?.let {
+            runCatching { Json.parseToJsonElement(it) }.getOrNull()
+        }
+        val rules = Ledger.recurringRulesSettingJson()?.let {
+            runCatching { Json.parseToJsonElement(it) }.getOrNull()
+        }
+        return json.encodeToString(
             DataPayload.serializer(),
-            DataPayload(Ledger.accounts, Ledger.categories, Ledger.transactions, Ledger.books)
+            DataPayload(
+                Ledger.accounts, Ledger.categories, Ledger.transactions, Ledger.books,
+                quickTemplates = templates, recurringRules = rules
+            )
         )
+    }
 
     fun checksumOf(dataJson: String): String = Crypto.sha256Hex(dataJson)
 
@@ -185,7 +200,9 @@ object Backup {
         val bookNameConflicts: List<BookNameConflict> = emptyList(),
         val accountBalanceConflicts: List<AccountBalanceConflict> = emptyList(),
         val skipped: Int = 0,
-        val removed: Int = 0
+        val removed: Int = 0,
+        val quickTemplates: JsonElement? = null,
+        val recurringRules: JsonElement? = null
     ) {
         fun counts(): PlanCounts = PlanCounts(
             addedAccounts.size + addedCategories.size + addedTxs.size + addedBooks.size,
@@ -449,7 +466,9 @@ object Backup {
             updatedBooks = bUpd,
             bookNameConflicts = conflicts,
             accountBalanceConflicts = balanceConflicts,
-            skipped = skipped
+            skipped = skipped,
+            quickTemplates = inc.quickTemplates,
+            recurringRules = inc.recurringRules
         )
     }
 
@@ -539,7 +558,9 @@ object Backup {
             updatedTxs = tUpd,
             addedBooks = bAdd,
             updatedBooks = bUpd,
-            removed = removed
+            removed = removed,
+            quickTemplates = inc.quickTemplates,
+            recurringRules = inc.recurringRules
         )
     }
 
@@ -552,6 +573,7 @@ object Backup {
             Ledger.putAccounts(plan.addedAccounts + plan.updatedAccounts)
             Ledger.putCategories(plan.addedCategories + plan.updatedCategories)
             Ledger.putTransactions(plan.addedTxs + plan.updatedTxs)
+            applyBackupSettings(plan, mode)
 
             val c = plan.counts()
             Ledger.addSyncHistory(
@@ -574,6 +596,62 @@ object Backup {
             Ledger.currentBookId = Ledger.defaultBook()?.id ?: ""
         }
         autoBackup()
+    }
+
+    /**
+     * 可选设置字段：
+     * - 覆盖恢复：备份带字段时替换为备份值；旧备份没有字段时保留本机设置，不擅自清空。
+     * - 合并：只补本机没有的模板类型 / 规则 ID，不覆盖本机已有内容。
+     */
+    private fun applyBackupSettings(plan: Plan, mode: String) {
+        if (mode == "overwrite") {
+            plan.quickTemplates?.let { value ->
+                if (value !is JsonObject) throw IllegalArgumentException("备份中的快捷模板格式不正确")
+                Ledger.putSetting("quickTemplates", value.toString())
+            }
+            plan.recurringRules?.let { value ->
+                if (value !is JsonArray) throw IllegalArgumentException("备份中的自动记账规则格式不正确")
+                Ledger.putSetting("recurringRules", value.toString())
+            }
+            return
+        }
+        plan.quickTemplates?.let { incoming ->
+            if (incoming !is JsonObject) return@let
+            val localRaw = Ledger.quickTemplatesSettingJson()
+            val local = localRaw?.let {
+                runCatching { Json.parseToJsonElement(it) as? JsonObject }.getOrNull()
+            }
+            if (local == null) {
+                Ledger.putSetting("quickTemplates", incoming.toString())
+            } else {
+                val merged = local.toMutableMap()
+                var changed = false
+                for ((kind, value) in incoming) {
+                    if (kind !in merged && value is JsonArray) {
+                        merged[kind] = value
+                        changed = true
+                    }
+                }
+                if (changed) Ledger.putSetting("quickTemplates", JsonObject(merged).toString())
+            }
+        }
+        plan.recurringRules?.let { incoming ->
+            if (incoming !is JsonArray) return@let
+            val localRaw = Ledger.recurringRulesSettingJson()
+            val local = localRaw?.let {
+                runCatching { Json.parseToJsonElement(it) as? JsonArray }.getOrNull()
+            } ?: JsonArray(emptyList())
+            val localIds = local.mapNotNull {
+                ((it as? JsonObject)?.get("id") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+            }.toSet()
+            val added = incoming.filterIsInstance<JsonObject>().filter { obj ->
+                val id = (obj["id"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                !id.isNullOrBlank() && id !in localIds
+            }
+            if (added.isNotEmpty() || localRaw == null) {
+                Ledger.putSetting("recurringRules", JsonArray(local + added).toString())
+            }
+        }
     }
 
     /* ---------- 自动备份（保留最近 5 份） ---------- */

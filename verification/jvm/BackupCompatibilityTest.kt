@@ -140,5 +140,36 @@ fun main() {
     check(runCatching { Backup.restoreAutoBackup("bad") }.isFailure, "损坏自动备份被拒绝")
     check(Backup.dataJson() == beforeBadRestore, "损坏自动备份不修改当前数据")
 
+    // v6.0.2 可选字段：快捷模板/自动记账规则随备份保存，旧备份缺字段仍兼容。
+    val templatesJson = """{"expense":[{"n":"早餐","a":1500,"c":"cat_expense_0"}],"income":[]}"""
+    val rulesJson = """[{"id":"r1","kind":"expense","amount":100,"categoryId":"cat_expense_0","accountId":"acc_cash","ledgerId":"book_default","note":"x","day":5,"enabled":true,"startMonth":"2026-12","activeFromMonth":"2026-12","lastGeneratedMonth":""}]"""
+    Ledger.putSetting("quickTemplates", templatesJson)
+    Ledger.putSetting("recurringRules", rulesJson)
+    val withSettings = json.parseToJsonElement(Backup.dataJson()).jsonObject
+    check(withSettings["quickTemplates"] is JsonObject, "v6.0.2 备份包含快捷模板可选字段")
+    check(withSettings["recurringRules"] is JsonArray, "v6.0.2 备份包含自动记账规则可选字段")
+    val exported = Backup.buildExport("")
+    val exportedPlain = Backup.parseBackupText(exported) as Backup.Parsed.Plain
+    check(Backup.checksumOf(Backup.canonicalDataString(exportedPlain.data)) == exportedPlain.checksum, "含可选字段的备份校验和一致")
+    Ledger.putSetting("quickTemplates", "{}")
+    Ledger.putSetting("recurringRules", "[]")
+    Backup.applyPlan(Backup.planOverwrite(exportedPlain.data), "overwrite", null)
+    check(Ledger.getSetting("quickTemplates") == templatesJson, "覆盖恢复还原快捷模板")
+    check(Ledger.getSetting("recurringRules") == rulesJson, "覆盖恢复还原自动记账规则")
+    val oldWithoutSettings = JsonObject(withSettings.toMutableMap().apply {
+        remove("quickTemplates")
+        remove("recurringRules")
+    })
+    Backup.applyPlan(Backup.planOverwrite(oldWithoutSettings), "overwrite", null)
+    check(Ledger.getSetting("quickTemplates") == templatesJson, "旧备份缺少可选字段时不清空本机快捷模板")
+    check(Ledger.getSetting("recurringRules") == rulesJson, "旧备份缺少可选字段时不清空本机自动记账规则")
+    Ledger.putSetting("quickTemplates", """{"expense":[{"n":"午餐","a":2500,"c":""}]}""")
+    Ledger.putSetting("recurringRules", "[]")
+    Backup.applyPlan(Backup.planMerge(exportedPlain.data), "merge", null)
+    val mergedTemplates = Ledger.getSetting("quickTemplates").orEmpty()
+    check(mergedTemplates.contains("午餐") && !mergedTemplates.contains("早餐") && mergedTemplates.contains("income"),
+        "合并恢复不覆盖本机已有模板类型，只补缺失类型")
+    check(Ledger.getSetting("recurringRules")!!.contains("\"id\":\"r1\""), "合并恢复把本机没有的规则 ID 补入")
+
     println("\n真实 Backup.kt JVM 验证通过：$passed 项。")
 }

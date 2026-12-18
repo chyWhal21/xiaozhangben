@@ -5,7 +5,10 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import com.xiaozhangben.ledger.util.Backup
+import com.xiaozhangben.ledger.util.RecurringRefs
+import com.xiaozhangben.ledger.util.RecurringRules
 import com.xiaozhangben.ledger.util.nowIso
+import com.xiaozhangben.ledger.util.todayStr
 import com.xiaozhangben.ledger.util.uuid
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -18,6 +21,15 @@ data class TransactionBatchEdit(
     val ledgerId: String
 )
 
+/** 一次自动记账执行结果；备份失败单独反馈，不回滚已提交事务，也不触发重复生成。 */
+data class RecurringRunResult(
+    val generated: Int,
+    val needsFix: Set<String>,
+    val hasMore: Boolean,
+    val backupOk: Boolean,
+    val errors: List<String>
+)
+
 /*
  * 全局状态 + 数据访问（对应网页版 app.js 的 App 对象 + db.js 的 DB）。
  * 所有金额单位为“分”。
@@ -26,7 +38,8 @@ object Ledger {
 
     const val DEFAULT_BOOK_ID = "book_default"
     private const val KEY_QUICK_TEMPLATES = "quickTemplates"
-    private val json = Json { encodeDefaults = true }
+    private const val KEY_RECURRING_RULES = "recurringRules"
+    private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
 
     lateinit var db: SQLiteDatabase
         private set
@@ -370,11 +383,13 @@ object Ledger {
     }
 
     fun putSetting(key: String, value: String) {
-        db.insertWithOnConflict(
+        val row = db.insertWithOnConflict(
             "settings", null,
             ContentValues().apply { put("key", key); put("value", value) },
             SQLiteDatabase.CONFLICT_REPLACE
         )
+        // 事务内必须能感知写入失败，否则流水提交而规则进度未提交会导致下次重复生成。
+        if (row == -1L) throw IllegalStateException("保存设置失败：$key")
     }
 
     fun deleteSetting(key: String) {
@@ -438,6 +453,97 @@ object Ledger {
         }
         map[kind] = list
         putSetting(KEY_QUICK_TEMPLATES, json.encodeToString(map))
+        Backup.autoBackup()
+    }
+
+    fun quickTemplatesSettingJson(): String? = getSetting(KEY_QUICK_TEMPLATES)
+
+    /* ---------- v6.0.2：每月自动记账（规则存 settings，不新增数据库表） ---------- */
+
+    fun recurringRulesSettingJson(): String? = getSetting(KEY_RECURRING_RULES)
+
+    fun getRecurringRules(): List<RecurringRule> {
+        val raw = getSetting(KEY_RECURRING_RULES) ?: return emptyList()
+        return try {
+            json.decodeFromString<List<RecurringRule>>(raw)
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    /** 规则定义保存在 settings JSON；校验失败返回错误文案，不落库。 */
+    fun saveRecurringRules(rules: List<RecurringRule>): String? {
+        for (rule in rules) {
+            RecurringRules.validateFields(rule)?.let { return it }
+        }
+        if (rules.map { it.id }.toSet().size != rules.size) return "规则 ID 重复"
+        return try {
+            transaction {
+                putSetting(KEY_RECURRING_RULES, json.encodeToString(rules))
+            }
+            Backup.autoBackup()
+            null
+        } catch (e: Exception) {
+            "保存失败：${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    fun recurringRefs(): RecurringRefs = RecurringRefs(
+        categoryKinds = categories.associate { it.id to it.kind },
+        accountIds = accounts.mapTo(mutableSetOf()) { it.id },
+        bookIds = books.mapTo(mutableSetOf()) { it.id }
+    )
+
+    /**
+     * 到期的每月规则自动记账。每条规则一个 SQLite 事务：插入流水与更新
+     * lastGeneratedMonth（settings JSON）要么一起提交、要么一起回滚。
+     * 自动备份在事务提交之后执行；备份失败不影响已提交的流水和进度。
+     */
+    fun runRecurringRules(today: String = todayStr(), now: String = nowIso()): RecurringRunResult {
+        val refs = recurringRefs()
+        var working = getRecurringRules()
+        var generated = 0
+        val needsFix = linkedSetOf<String>()
+        var hasMore = false
+        val errors = mutableListOf<String>()
+        for (i in working.indices) {
+            val rule = working[i]
+            val plan = RecurringRules.plan(rule, today, refs)
+            if (plan.issue != null) {
+                needsFix += rule.id
+                continue
+            }
+            if (plan.due.isEmpty()) {
+                if (plan.hasMore) hasMore = true
+                continue
+            }
+            if (plan.hasMore) hasMore = true
+            val newRule = rule.copy(lastGeneratedMonth = plan.due.last().first)
+            val nextList = working.toMutableList().also { it[i] = newRule }
+            try {
+                transaction {
+                    for ((_, dueDate) in plan.due) {
+                        putTransaction(
+                            Transaction(
+                                id = uuid(), kind = rule.kind, amount = rule.amount,
+                                categoryId = rule.categoryId, fromAccountId = rule.accountId,
+                                toAccountId = "", date = dueDate, note = rule.note,
+                                createdAt = now, updatedAt = now, ledgerId = rule.ledgerId, sort = 0
+                            )
+                        )
+                    }
+                    // putSetting 复用同一个 db（同一 SQLiteDatabase 连接），因此与上面流水插入同事务。
+                    putSetting(KEY_RECURRING_RULES, json.encodeToString(nextList))
+                }
+                working = nextList
+                generated += plan.due.size
+            } catch (e: Exception) {
+                errors += "规则「${rule.note.ifBlank { rule.id }}」生成失败：${e.message ?: e.javaClass.simpleName}"
+            }
+        }
+        if (generated > 0) reload()
+        val backupOk = if (generated > 0) Backup.autoBackup() else true
+        return RecurringRunResult(generated, needsFix, hasMore, backupOk, errors)
     }
 
     /* ---------- 账本（账户与分类仍为全局共享） ---------- */

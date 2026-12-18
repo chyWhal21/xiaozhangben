@@ -23,11 +23,14 @@ import com.xiaozhangben.ledger.R
 import com.xiaozhangben.ledger.data.Category
 import com.xiaozhangben.ledger.data.Ledger
 import com.xiaozhangben.ledger.data.Template
-import com.xiaozhangben.ledger.data.TEMPLATE_CATEGORY
+import com.xiaozhangben.ledger.data.resolveTemplateCategory
+import com.xiaozhangben.ledger.data.templateCategoryInvalid
+import com.xiaozhangben.ledger.databinding.DialogEditTemplateBinding
 import com.xiaozhangben.ledger.databinding.DialogManageTemplatesBinding
 import com.xiaozhangben.ledger.databinding.FragmentAddBinding
 import com.xiaozhangben.ledger.databinding.ItemCatGridBinding
 import com.xiaozhangben.ledger.databinding.ItemManageTemplateBinding
+import com.xiaozhangben.ledger.databinding.ItemTemplateChipBinding
 import com.xiaozhangben.ledger.util.daysAgoStr
 import com.xiaozhangben.ledger.util.fmtYuan
 import com.xiaozhangben.ledger.util.parseYuanToCents
@@ -352,48 +355,27 @@ class AddFragment : Fragment() {
         binding.tplChips.removeAllViews()
         val tpls = Ledger.getTemplates(formKind)
         tpls.forEach { t ->
-            val btn = TextView(requireContext()).apply {
-                text = t.n + if (t.a > 0) " " + fmtYuan(t.a) else ""
-                // 用 TextView 而不是 Button：
-                // Button 在 Material 主题下自带 stateListAnimator（elevation），
-                // 会在四条边都画出阴影，横向排列贴边时看着像「下边被切掉」，
-                // 与页面其它扁平 chip 也不一致。TextView 没有默认阴影，样式完全由背景控制。
-                background = ContextCompat.getDrawable(requireContext(), R.drawable.bg_pill_white)
-                setTextColor(ContextCompat.getColor(requireContext(), R.color.ink))
-                textSize = 12f
-                gravity = android.view.Gravity.CENTER
-                setPadding(dp(14), dp(7), dp(14), dp(7))
-                isClickable = true
-                isFocusable = true
-                val lp = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                )
-                lp.setMargins(0, 0, dp(8), 0)
-                layoutParams = lp
-                setOnClickListener {
-                    binding.amountInput.setText(
-                        if (t.a > 0) plainYuan(t.a) else ""
-                    )
-                    binding.noteInput.setText(t.n)
-                    // 显式映射到默认分类（见 Models.kt 的 TEMPLATE_CATEGORY）。
-                    // 匹配不到时（例如用户把「交通」改名了）保留当前选择，不强行覆盖。
-                    val targetName = TEMPLATE_CATEGORY[t.n]
-                    val cat = targetName?.let { nm ->
-                        Ledger.sortedCategories(formKind).find { it.name == nm }
-                    }
-                    if (cat != null) {
-                        selectedCategoryId = cat.id
-                        catAdapter.setSelected(cat.id)
-                    }
+            val chip = ItemTemplateChipBinding.inflate(layoutInflater, binding.tplChips, false)
+            val displayCategory = resolveTemplateCategory(t, formKind, Ledger.categories)
+            chip.tplIcon.text = displayCategory?.icon?.takeIf { it.isNotBlank() } ?: "🏷️"
+            chip.tplName.text = t.n
+            chip.tplAmount.text = if (t.a > 0) fmtYuan(t.a) else "金额自填"
+            chip.root.setOnClickListener {
+                binding.amountInput.setText(if (t.a > 0) plainYuan(t.a) else "")
+                binding.noteInput.setText(t.n)
+                // 点击时实时解析：显式分类有效用显式分类；否则沿用名称映射；
+                // 都无效时保留当前分类，不强行覆盖。
+                val cat = resolveTemplateCategory(t, formKind, Ledger.categories)
+                if (cat != null) {
+                    selectedCategoryId = cat.id
+                    catAdapter.setSelected(cat.id)
                 }
             }
-            binding.tplChips.addView(btn)
+            binding.tplChips.addView(chip.root)
         }
     }
 
-    /* 管理快捷填入：可增删，保存到本地，下次打开仍然生效 */
-    /* 管理快捷填入：可增删，保存到本地，下次打开仍然生效 */
+    /* 管理快捷填入：可增删、选分类、上移/下移，点“保存”才落库 */
     private fun showManageTemplates() {
         val current = Ledger.getTemplates(formKind).toMutableList()
         val kindName = if (formKind == "expense") "支出" else "收入"
@@ -402,6 +384,20 @@ class AddFragment : Fragment() {
         val listBox = box.tplManageList
         val nameInput = box.tplNameInput
         val amountInput = box.tplAmountInput
+
+        val kindCats = Ledger.sortedCategories(formKind)
+        val options = listOf("不指定分类（按名称映射/保留当前）") + kindCats.map { "${it.icon} ${it.name}" }
+        box.tplCategorySpinner.adapter = android.widget.ArrayAdapter(
+            requireContext(), android.R.layout.simple_spinner_item, options
+        ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        var addingCategoryId = ""
+        box.tplCategorySpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                addingCategoryId = if (position <= 0) "" else kindCats.getOrNull(position - 1)?.id.orEmpty()
+            }
+
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+        }
 
         fun refreshList() {
             listBox.removeAllViews()
@@ -416,8 +412,40 @@ class AddFragment : Fragment() {
             }
             current.forEachIndexed { i, t ->
                 val row = ItemManageTemplateBinding.inflate(layoutInflater, listBox, false)
+                val categoriesNow = Ledger.categories
+                val invalid = templateCategoryInvalid(t, formKind, categoriesNow)
+                val category = resolveTemplateCategory(t, formKind, categoriesNow)
+                row.tplRowIcon.text = if (invalid) "🏷️" else category?.icon?.takeIf { it.isNotBlank() } ?: "🏷️"
                 row.tplRowName.text = t.n
                 row.tplRowAmount.text = if (t.a > 0) fmtYuan(t.a) else "金额自填"
+                row.tplRowCategory.text = when {
+                    invalid -> "分类已失效，请重新选择"
+                    category != null && t.c.isNotBlank() -> "分类：${category.icon} ${category.name}"
+                    category != null -> "分类：${category.icon} ${category.name}（预设映射）"
+                    else -> "分类：未指定（点击时保留当前分类）"
+                }
+                row.tplRowCategory.setTextColor(
+                    ContextCompat.getColor(requireContext(), if (invalid) R.color.expense else R.color.muted)
+                )
+                row.tplRowUp.isEnabled = i > 0
+                row.tplRowUp.alpha = if (i > 0) 1f else 0.35f
+                row.tplRowDown.isEnabled = i < current.lastIndex
+                row.tplRowDown.alpha = if (i < current.lastIndex) 1f else 0.35f
+                row.tplRowUp.setOnClickListener {
+                    if (i > 0) {
+                        val moved = current.removeAt(i)
+                        current.add(i - 1, moved)
+                        refreshList()
+                    }
+                }
+                row.tplRowDown.setOnClickListener {
+                    if (i < current.lastIndex) {
+                        val moved = current.removeAt(i)
+                        current.add(i + 1, moved)
+                        refreshList()
+                    }
+                }
+                row.tplRowEdit.setOnClickListener { showEditTemplateDialog(t) { edited -> current[i] = edited; refreshList() } }
                 row.tplRowDelete.setOnClickListener {
                     current.removeAt(i)
                     refreshList()
@@ -442,7 +470,7 @@ class AddFragment : Fragment() {
                     return@setOnClickListener
                 }
             }
-            current.add(Template(name, cents))
+            current.add(Template(name, cents, addingCategoryId))
             nameInput.setText("")
             amountInput.setText("")
             refreshList()
@@ -458,6 +486,48 @@ class AddFragment : Fragment() {
                 toast("快捷填入已保存")
             }
             .show()
+    }
+
+    private fun showEditTemplateDialog(original: Template, onApply: (Template) -> Unit) {
+        val kindCats = Ledger.sortedCategories(formKind)
+        val b = DialogEditTemplateBinding.inflate(layoutInflater)
+        b.editTemplateName.setText(original.n)
+        b.editTemplateAmount.setText(if (original.a > 0) plainYuan(original.a) else "")
+        val options = listOf("不指定分类（按名称映射/保留当前）") + kindCats.map { "${it.icon} ${it.name}" }
+        b.editTemplateCategory.adapter = android.widget.ArrayAdapter(
+            requireContext(), android.R.layout.simple_spinner_item, options
+        ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        val index = kindCats.indexOfFirst { it.id == original.c }
+        b.editTemplateCategory.setSelection(if (index >= 0) index + 1 else 0)
+        val dialog = AlertDialog.Builder(requireContext())
+            .setTitle("编辑快捷项")
+            .setView(b.root)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("应用", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val name = b.editTemplateName.text?.toString()?.trim().orEmpty()
+                if (name.isEmpty()) {
+                    toast("请输入名称")
+                    return@setOnClickListener
+                }
+                val rawAmount = b.editTemplateAmount.text?.toString().orEmpty()
+                val cents = if (rawAmount.isBlank()) 0L else parseYuanToCents(rawAmount) ?: run {
+                    toast("金额格式不正确，最多两位小数")
+                    return@setOnClickListener
+                }
+                if (cents < 0) {
+                    toast("金额不能为负数")
+                    return@setOnClickListener
+                }
+                val position = b.editTemplateCategory.selectedItemPosition
+                val cid = if (position <= 0) "" else kindCats.getOrNull(position - 1)?.id.orEmpty()
+                onApply(original.copy(n = name, a = cents, c = cid))
+                dialog.dismiss()
+            }
+        }
+        dialog.show()
     }
 
     /* 账户选择：底部弹层（BottomSheet），从屏幕底部滑出，选中项打绿勾 */

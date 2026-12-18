@@ -17,12 +17,17 @@ import com.xiaozhangben.ledger.util.Http
 import com.xiaozhangben.ledger.util.InstalledAppVersion
 import com.xiaozhangben.ledger.util.UPDATE_MAX_BYTES
 import com.xiaozhangben.ledger.util.UpdateFormatException
+import com.xiaozhangben.ledger.util.UpdateCenter
+import com.xiaozhangben.ledger.util.UpdateCheckSnapshot
+import com.xiaozhangben.ledger.util.UpdateCheckState
 import com.xiaozhangben.ledger.util.UpdateInstaller
 import com.xiaozhangben.ledger.util.UpdateManifest
 import com.xiaozhangben.ledger.util.UpdateManifestCodec
 import com.xiaozhangben.ledger.util.UpdateNet
 import com.xiaozhangben.ledger.util.UpdateSourceStore
+import com.xiaozhangben.ledger.util.updateCacheLabel
 import com.xiaozhangben.ledger.util.updateErrorMessage
+import com.xiaozhangben.ledger.util.updateResultLabel
 import java.io.File
 import java.io.IOException
 
@@ -31,7 +36,6 @@ class UpdateFragment : Fragment() {
     private var _binding: FragmentUpdateBinding? = null
     private val binding get() = _binding!!
 
-    private var checkRunning = false
     private var downloadRunning = false
     private var downloadedPath: String? = null
     private var awaitingInstallPermission = false
@@ -39,8 +43,13 @@ class UpdateFragment : Fragment() {
     private var lastProgressPercent = -1
     private lateinit var installedVersion: InstalledAppVersion
     private var pendingAutoDownload: UpdateManifest? = null
+    private var lastPromptedCheckKey: String? = null
+    private val updateListener: (UpdateCheckSnapshot) -> Unit = { snapshot ->
+        if (isAdded && !isHidden && _binding != null) renderFromSnapshot(snapshot)
+    }
 
-    fun isTransferRunning(): Boolean = checkRunning || downloadRunning
+    /** 检查在后台进行，不再阻止用户离开本页；只有下载写入/校验过程需要留在页面。 */
+    fun isTransferRunning(): Boolean = downloadRunning
 
     /**
      * 冷启动发现新版后，用户点“立即更新”时调用。先把请求挂起，
@@ -69,7 +78,7 @@ class UpdateFragment : Fragment() {
             saveSource(showToast = true)
         }
         binding.btnUpdateCheck.setOnClickListener {
-            if (!isTransferRunning()) checkForUpdates()
+            if (!downloadRunning && !UpdateCenter.isChecking()) checkForUpdates()
         }
         binding.btnUpdateInstall.setOnClickListener {
             val path = downloadedPath ?: return@setOnClickListener
@@ -87,14 +96,28 @@ class UpdateFragment : Fragment() {
             downloadedPath = existing.absolutePath
             renderIdle("检测到本进程已下载并通过校验的安装包", hideInstall = false)
         } else {
-            renderIdle("尚未检查更新", hideInstall = true)
+            renderIdle("正在准备检查更新…", hideInstall = true)
         }
+        UpdateCenter.addListener(updateListener)
+        if (!isHidden) startCheckAutomatically()
         tryStartPendingAutoDownload()
     }
 
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
-        if (!hidden) tryStartPendingAutoDownload()
+        if (!hidden) {
+            tryStartPendingAutoDownload()
+            startCheckAutomatically()
+        }
+    }
+
+    /** 进入检查页自动检查一次；若冷启动检查仍在进行，中心会复用同一任务。 */
+    private fun startCheckAutomatically() {
+        if (downloadRunning || _binding == null) return
+        val url = saveSource(showToast = false) ?: return
+        val versionCode = AppVersion.read(requireContext()).versionCode
+        UpdateCenter.startCheck(url, versionCode)
+        renderFromSnapshot(UpdateCenter.snapshot())
     }
 
     private fun tryStartPendingAutoDownload() {
@@ -134,57 +157,58 @@ class UpdateFragment : Fragment() {
 
     private fun checkForUpdates() {
         val url = saveSource(showToast = false) ?: return
-        val gen = ++generation
-        checkRunning = true
-        downloadRunning = false
         lastProgressPercent = -1
-        renderBusy("正在获取更新信息…", indeterminate = true, progress = 0)
-        Thread {
-            try {
-                val manifest = UpdateNet.fetch(url)
-                val size = runCatching { UpdateNet.headSize(manifest.downloadUrl) }.getOrNull()
-                postIfCurrent(gen) {
-                    checkRunning = false
-                    renderIdle(
-                        if (UpdateManifestCodec.isNewer(manifest, installedVersion.versionCode)) {
-                            "发现新版本 ${manifest.versionName}"
-                        } else {
-                            "当前已是最新版本"
-                        },
-                        hideInstall = true
-                    )
-                    if (UpdateManifestCodec.isNewer(manifest, installedVersion.versionCode)) {
-                        showUpdateDialog(manifest, size)
-                    } else {
-                        showSimpleDialog(
-                            "已是最新版本",
-                            "当前 ${installedVersion.versionName}（${installedVersion.versionCode}）已是最新版本。"
-                        )
-                    }
-                }
-            } catch (e: Exception) {
-                val message = updateErrorMessage(e)
-                postIfCurrent(gen) {
-                    checkRunning = false
-                    renderIdle("检查更新失败", hideInstall = true)
-                    showErrorDialog(
-                        "检查更新失败",
-                        message,
-                        downloadUrl = null,
-                        retry = { checkForUpdates() }
-                    )
-                }
-            }
-        }.start()
+        val versionCode = AppVersion.read(requireContext()).versionCode
+        UpdateCenter.startCheck(url, versionCode)
+        renderFromSnapshot(UpdateCenter.snapshot())
     }
 
-    private fun showUpdateDialog(manifest: UpdateManifest, size: Long?) {
+    /** 用统一中心的状态刷新页面；先展示带时间的缓存，再叠加“检查中/本次失败”。 */
+    private fun renderFromSnapshot(snapshot: UpdateCheckSnapshot) {
+        if (downloadRunning || _binding == null) return
+        val now = System.currentTimeMillis()
+        val good = snapshot.lastGood
+        val cacheText = good?.let { "${updateResultLabel(it)} · ${updateCacheLabel(it, now)}" }.orEmpty()
+        if (snapshot.checking) {
+            renderBusy("正在检查更新…", indeterminate = true, progress = 0)
+            setCacheText(cacheText)
+            return
+        }
+        val attempt = snapshot.lastAttempt
+        if (attempt == null) {
+            renderIdle("尚未检查更新", hideInstall = true)
+            setCacheText("")
+            return
+        }
+        if (attempt.isFailure) {
+            renderIdle("本次检查失败：${attempt.error}", hideInstall = true)
+            setCacheText(if (cacheText.isNotBlank()) "上次结果：$cacheText" else "")
+            return
+        }
+        renderIdle(updateResultLabel(attempt), hideInstall = true)
+        setCacheText(updateCacheLabel(attempt, now))
+        if (attempt.state == UpdateCheckState.UPDATE_AVAILABLE) {
+            val manifest = attempt.manifest ?: return
+            val key = "${attempt.checkedAt}:${manifest.versionCode}"
+            if (key != lastPromptedCheckKey) {
+                lastPromptedCheckKey = key
+                showUpdateDialog(manifest)
+            }
+        }
+    }
+
+    private fun setCacheText(text: String) {
+        binding.tvUpdateCache.text = text
+        binding.tvUpdateCache.visibility = if (text.isBlank()) View.GONE else View.VISIBLE
+    }
+
+    private fun showUpdateDialog(manifest: UpdateManifest) {
         val message = buildString {
             append("新版本：").append(manifest.versionName)
                 .append("（versionCode ").append(manifest.versionCode).append("）\n")
             append("当前版本：").append(installedVersion.versionName)
                 .append("（").append(installedVersion.versionCode).append("）\n")
-            append("安装包大小：").append(UpdateManifestCodec.formatBytes(size)).append("\n\n")
+            append("安装包大小：").append(UpdateManifestCodec.formatBytes(manifest.size)).append("\n\n")
             append("更新说明：\n")
             append(manifest.notes.take(4000).ifBlank { "无" })
         }
@@ -214,7 +238,6 @@ class UpdateFragment : Fragment() {
         val part = UpdateInstaller.partialFile(ctx)
         val finalFile = UpdateInstaller.verifiedFile(ctx)
         downloadRunning = true
-        checkRunning = false
         lastProgressPercent = -1
         renderBusy("正在下载安装包… 0%", indeterminate = false, progress = 0)
         Thread {
@@ -340,7 +363,7 @@ class UpdateFragment : Fragment() {
     }
 
     private fun renderBusy(status: String, indeterminate: Boolean, progress: Int) {
-        val busy = checkRunning || downloadRunning
+        val busy = UpdateCenter.isChecking() || downloadRunning
         binding.btnUpdateCheck.isEnabled = !busy
         binding.btnUpdateCheck.alpha = if (busy) 0.5f else 1f
         binding.btnUpdateSaveSource.isEnabled = !busy
@@ -424,6 +447,7 @@ class UpdateFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        UpdateCenter.removeListener(updateListener)
         generation++
         super.onDestroyView()
         _binding = null

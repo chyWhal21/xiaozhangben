@@ -9,12 +9,18 @@ import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.Fragment
 import com.xiaozhangben.ledger.data.Ledger
 import com.xiaozhangben.ledger.databinding.FragmentSettingsBinding
+import com.xiaozhangben.ledger.util.AppVersion
+import com.xiaozhangben.ledger.util.UpdateCenter
+import com.xiaozhangben.ledger.util.UpdateCheckSnapshot
 
 /** 设置入口；本批只接入已经存在的账本、账户、备份和帮助能力。 */
 class SettingsFragment : Fragment() {
 
     private var _binding: FragmentSettingsBinding? = null
     private val binding get() = _binding!!
+    private val updateListener: (UpdateCheckSnapshot) -> Unit = { snapshot ->
+        if (_binding != null) refreshUpdateSummary(snapshot)
+    }
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -45,6 +51,9 @@ class SettingsFragment : Fragment() {
             (activity as? MainActivity)?.openBudget()
         }
         binding.rowAddDefault.setOnClickListener { showAddDefaultPicker() }
+        binding.rowRecurring.setOnClickListener {
+            (activity as? MainActivity)?.openRecurringRules()
+        }
         binding.rowImport.setOnClickListener {
             (activity as? MainActivity)?.startBillImport()
         }
@@ -56,6 +65,7 @@ class SettingsFragment : Fragment() {
         }
 
         refresh()
+        UpdateCenter.addListener(updateListener)
     }
 
     override fun onResume() {
@@ -75,6 +85,25 @@ class SettingsFragment : Fragment() {
         b.accountsSummary.text = "${Ledger.accounts.size} 个账户"
         b.addDefaultSummary.text =
             AddEntryPreference.label(AddEntryPreference.load()) + " · 长按「＋」可临时选择"
+        val rules = Ledger.getRecurringRules()
+        val enabled = rules.count { it.enabled }
+        b.recurringSummary.text = "${rules.size} 条规则 · 已启用 $enabled 条"
+        refreshUpdateSummary(UpdateCenter.snapshot())
+    }
+
+    private fun refreshUpdateSummary(snapshot: UpdateCheckSnapshot) {
+        val b = _binding ?: return
+        val ctx = context ?: return
+        val current = AppVersion.read(ctx).versionName
+        val good = snapshot.lastGood
+        val state = when {
+            snapshot.checking -> "正在检查…"
+            good != null && good.isNewVersion -> "发现 ${good.manifest?.versionName.orEmpty()}"
+            good != null -> "已是最新"
+            snapshot.lastAttempt?.isFailure == true -> "检查失败"
+            else -> "冷启动自动检查"
+        }
+        b.updateSummary.text = "当前 $current · $state"
     }
 
     /** 修改底部「＋」的默认方式；选“每次询问”即清除默认，恢复每次弹窗选择。 */
@@ -113,6 +142,7 @@ class SettingsFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        UpdateCenter.removeListener(updateListener)
         super.onDestroyView()
         _binding = null
     }

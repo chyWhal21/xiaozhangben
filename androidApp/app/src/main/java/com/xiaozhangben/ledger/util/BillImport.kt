@@ -33,7 +33,9 @@ data class ImportContext(
 data class ImportFailure(
     val sourceRow: Int,
     val kind: ImportFailureKind,
-    val reason: String
+    val reason: String,
+    /** AI 识别失败时保留原始字段，仅在本地核对页展示，不进日志。 */
+    val rawFields: Map<String, String> = emptyMap()
 )
 
 data class ImportCandidate(
@@ -48,7 +50,37 @@ data class ImportCandidate(
     val note: String,
     val suspectedDuplicate: Boolean,
     /** 宽松查重命中时的具体原因；普通表格导入保持空串。 */
-    val duplicateReason: String = ""
+    val duplicateReason: String = "",
+    /** 以下为 v6.0.2 AI 识别专用元数据；本地 CSV/Excel 保持默认值。 */
+    val merchant: String = "",
+    val time: String = "",
+    val specialType: String = "normal",
+    val accountHint: String = "",
+    val sourceSegment: Int = 0,
+    val uncertainFields: List<String> = emptyList()
+)
+
+/** AI 返回但必要字段不确定/冲突/特殊的记录：默认不导入，可在核对页补齐后转为正常候选。 */
+data class AiPendingRecord(
+    val sourceRow: Int,
+    val date: String = "",
+    val amount: Long? = null,
+    val kind: String = "unknown",
+    val categoryId: String = "",
+    val accountId: String = "",
+    val note: String = "",
+    val merchant: String = "",
+    val rawDate: String = "",
+    val rawAmount: String = "",
+    val rawKind: String = "",
+    val rawCategory: String = "",
+    val specialType: String = "normal",
+    val uncertainFields: List<String> = emptyList(),
+    val reason: String = "",
+    val sourceSegment: Int = 0,
+    val time: String = "",
+    val aiAccountName: String = "",
+    val rawFields: Map<String, String> = emptyMap()
 )
 
 data class PendingDirection(
@@ -69,7 +101,9 @@ data class ImportResult(
     val warnings: List<String>,
     val candidates: List<ImportCandidate>,
     val failures: List<ImportFailure>,
-    val pendingDirections: List<PendingDirection>
+    val pendingDirections: List<PendingDirection>,
+    /** v6.0.2：AI 待确认记录（普通表格路径始终为空）。 */
+    val pendingAi: List<AiPendingRecord> = emptyList()
 ) {
     val suspectedDuplicateCount: Int get() = candidates.count { it.suspectedDuplicate }
 }
